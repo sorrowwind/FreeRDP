@@ -88,6 +88,7 @@ extern "C"
 
 		UINT32 YUVWidth;
 		UINT32 YUVHeight;
+        UINT64 ahDiagLastMs, ahDiagCalls, ahDiagTotalMs, ahDiagMaxMs, ahDiagFailures;
 	};
 
 	WINPR_ATTR_NODISCARD

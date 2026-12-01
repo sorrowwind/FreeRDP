@@ -23,6 +23,8 @@
 #include <errno.h>
 
 #include <winpr/assert.h>
+#include <winpr/interlocked.h>
+#include <winpr/sysinfo.h>
 #include <winpr/image.h>
 
 #include <freerdp/graphics.h>
@@ -71,6 +73,19 @@ static jmethodID gOnRailWindowUpdateMethod;
 
 static UINT android_UpdateWindowFromSurface(RdpgfxClientContext* context, gdiGfxSurface* surface);
 
+/* Channel callback may be asynchronous: publish only atomics and wake the network loop. */
+static void android_touch_ready_changed(RdpeiClientContext* touch, BOOL ready)
+{
+    androidContext* afc = (androidContext*)touch->custom;
+    if (!afc) return;
+    if (!ready)
+    {
+        InterlockedExchange(&afc->ahTouchReady, 0);
+        InterlockedIncrement(&afc->ahTouchGeneration);
+    }
+    if (afc->event_queue) (void)SetEvent(afc->event_queue->isSet);
+}
+
 static void android_OnChannelConnectedEventHandler(void* context,
                                                    const ChannelConnectedEventArgs* e)
 {
@@ -85,6 +100,18 @@ static void android_OnChannelConnectedEventHandler(void* context,
 
 	afc = (androidContext*)context;
 	settings = afc->common.context.settings;
+
+    if (strcmp(e->name, RDPEI_DVC_CHANNEL_NAME) == 0)
+    {
+        freerdp_client_OnChannelConnectedEventHandler(context, e);
+        RdpeiClientContext* touch = (RdpeiClientContext*)e->pInterface;
+        if (touch)
+        {
+            touch->custom = afc;
+            touch->ReadyChanged = android_touch_ready_changed;
+        }
+        return;
+    }
 
 	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
 	{
@@ -123,6 +150,13 @@ static void android_OnChannelDisconnectedEventHandler(void* context,
 
 	afc = (androidContext*)context;
 	settings = afc->common.context.settings;
+
+    if (strcmp(e->name, RDPEI_DVC_CHANNEL_NAME) == 0)
+    {
+        InterlockedExchange(&afc->ahTouchReady, 0);
+        InterlockedIncrement(&afc->ahTouchGeneration);
+        ZeroMemory(afc->ahTouchActive, sizeof(afc->ahTouchActive));
+    }
 
 	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
 	{
@@ -218,6 +252,14 @@ static BOOL android_desktop_resize(rdpContext* context)
 
 	freerdp_callback("OnGraphicsResize", "(JIII)V", (jlong)context->instance, width, height,
 	                 freerdp_settings_get_uint32(context->settings, FreeRDP_ColorDepth));
+	/* AsyncUpdate may invoke this callback off the network thread. Request repaint,
+	 * never input, after the new Java surface exists; debounce rapid resizes. */
+	androidContext* afc = (androidContext*)context;
+	freerdp_callback("OnResizeDiagnostic", "(JIIII)V", (jlong)context->instance, 1,
+	                 (jint)width, (jint)height, 0);
+	InterlockedExchange(&afc->ahResizeRefreshPending, 1);
+	if (afc->event_queue && !SetEvent(afc->event_queue->isSet))
+		WLog_WARN(TAG, "AH resize refresh wake failed");
 	return TRUE;
 }
 
@@ -227,10 +269,13 @@ static BOOL android_pre_connect(freerdp* instance)
 	WINPR_ASSERT(instance->context);
 
 	rdpSettings* settings = instance->context->settings;
+	InterlockedExchange(&((androidContext*)instance->context)->ahResizeRefreshPending, 0);
+	((androidContext*)instance->context)->ahResizeRefreshDue = 0;
 
 	if (!settings)
 		return FALSE;
 
+	freerdp_callback("OnResizeDiagnostic", "(JIIII)V", (jlong)instance, 8, 0, 0, 0);
 	int rc = PubSub_SubscribeChannelConnected(instance->context->pubSub,
 	                                          android_OnChannelConnectedEventHandler);
 
@@ -479,6 +524,9 @@ static BOOL android_post_connect(freerdp* instance)
 
 static void android_post_disconnect(freerdp* instance)
 {
+	InterlockedExchange(&((androidContext*)instance->context)->ahTouchReady, 0);
+	ZeroMemory(((androidContext*)instance->context)->ahTouchActive, sizeof(((androidContext*)instance->context)->ahTouchActive));
+	InterlockedIncrement(&((androidContext*)instance->context)->ahTouchGeneration);
 	freerdp_callback("OnDisconnecting", "(J)V", (jlong)instance);
 	gdi_free(instance);
 }
@@ -631,6 +679,81 @@ static SSIZE_T android_retry_dialog(freerdp* instance, const char* what, size_t 
 	return delay;
 }
 
+/* Strict numeric diagnostics only. Never include connection names, input or screen content. */
+static void android_resize_diagnostic(rdpContext* context, int event)
+{
+	const rdpSettings* settings = context->settings;
+	const int flags = (freerdp_is_active_state(context) ? 1 : 0) |
+	                  (freerdp_shall_disconnect_context(context) ? 2 : 0) |
+	                  (freerdp_settings_get_bool(settings, FreeRDP_RemoteApplicationMode) ? 4 : 0) |
+	                  (freerdp_settings_get_bool(settings, FreeRDP_RefreshRect) ? 8 : 0) |
+	                  ((context->update && context->update->RefreshRect) ? 16 : 0);
+	freerdp_callback("OnResizeDiagnostic", "(JIIII)V", (jlong)context->instance, event,
+	                 (jint)freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
+	                 (jint)freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight), flags);
+}
+
+/* Network-thread deadline: no sleeping or worker that can outlive the session.
+ * Six seconds after the latest consumed resize lets the remote compositor settle. */
+static DWORD android_resize_refresh_timeout(rdpContext* context)
+{
+	const androidContext* afc = (const androidContext*)context;
+	if (!afc->ahResizeRefreshDue)
+		return INFINITE;
+	const UINT64 now = GetTickCount64();
+	if (now >= afc->ahResizeRefreshDue)
+		return 100; /* Avoid spinning while activation is still pending. */
+	return (DWORD)(afc->ahResizeRefreshDue - now);
+}
+
+/* Optional protocol repaint only: no pointer movement/click or desktop setting change. */
+static void android_refresh_after_resize(rdpContext* context)
+{
+	androidContext* afc = (androidContext*)context;
+	if (freerdp_shall_disconnect_context(context))
+	{
+		afc->ahResizeRefreshDue = 0;
+		InterlockedExchange(&afc->ahResizeRefreshPending, 0);
+		return;
+	}
+	const UINT64 now = GetTickCount64();
+	if (InterlockedExchange(&afc->ahResizeRefreshPending, 0))
+	{
+		afc->ahResizeRefreshDue = now + 6000;
+		android_resize_diagnostic(context, 2);
+	}
+	if (!afc->ahResizeRefreshDue || now < afc->ahResizeRefreshDue ||
+	    !freerdp_is_active_state(context))
+		return;
+	afc->ahResizeRefreshDue = 0;
+	android_resize_diagnostic(context, 3);
+	if (freerdp_settings_get_bool(context->settings, FreeRDP_RemoteApplicationMode) ||
+	    !freerdp_settings_get_bool(context->settings, FreeRDP_RefreshRect) ||
+	    !context->update || !context->update->RefreshRect)
+	{
+		android_resize_diagnostic(context, 4);
+		return;
+	}
+	const UINT32 width = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopWidth);
+	const UINT32 height = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopHeight);
+	if ((width == 0) || (height == 0) || (width > UINT16_MAX) || (height > UINT16_MAX))
+	{
+		android_resize_diagnostic(context, 4);
+		return;
+	}
+	const RECTANGLE_16 area = { 0, 0, (UINT16)(width - 1), (UINT16)(height - 1) };
+	if (!context->update->RefreshRect(context, 1, &area))
+	{
+		android_resize_diagnostic(context, 6);
+		WLog_WARN(TAG, "AH resize refresh request failed (connection retained)");
+	}
+	else
+	{
+		android_resize_diagnostic(context, 5);
+		WLog_DBG(TAG, "AH delayed resize refresh requested");
+	}
+}
+
 static int android_freerdp_run(freerdp* instance)
 {
 	WINPR_ASSERT(instance);
@@ -660,7 +783,7 @@ static int android_freerdp_run(freerdp* instance)
 		}
 
 		count += tmp;
-		status = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
+		status = WaitForMultipleObjects(count, handles, FALSE, android_resize_refresh_timeout(context));
 
 		if (status == WAIT_FAILED)
 		{
@@ -682,15 +805,22 @@ static int android_freerdp_run(freerdp* instance)
 		if (freerdp_shall_disconnect_context(instance->context))
 			break;
 
+		android_touch_refresh(instance);
 		if (android_check_handle(instance) != TRUE)
 		{
 			WLog_ERR(TAG, "Failed to check android file descriptor");
 			status = GetLastError();
 			break;
 		}
+		android_refresh_after_resize(context);
 	}
 
 disconnect:
+	android_touch_cancel_all(instance);
+	InterlockedExchange(&((androidContext*)context)->ahTouchReady, 0);
+	((androidContext*)context)->ahResizeRefreshDue = 0;
+	InterlockedExchange(&((androidContext*)context)->ahResizeRefreshPending, 0);
+	freerdp_callback("OnResizeDiagnostic", "(JIIII)V", (jlong)instance, 7, 0, 0, 0);
 	WLog_INFO(TAG, "Prepare shutdown...");
 
 	return status;
@@ -959,6 +1089,10 @@ Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_1parse_1arguments(JNIEn
 
 	status =
 	    freerdp_client_settings_parse_command_line(inst->context->settings, count, argv, FALSE);
+
+	/* Negotiate support only. UI remains in mouse mode until explicitly selected. */
+	if (status == 0 && !freerdp_settings_set_bool(inst->context->settings, FreeRDP_MultiTouchInput, TRUE))
+		status = -1;
 
 	for (int i = 0; i < count; i++)
 		free(argv[i]);
@@ -1410,4 +1544,38 @@ void JNICALL JNI_OnUnload(JavaVM* vm, void* reserved)
 
 	if (gJavaActivityClass)
 		(*env)->DeleteGlobalRef(env, gJavaActivityClass);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_1is_1touch_1supported(
+    JNIEnv* env, jclass cls, jlong instance)
+{
+    WINPR_UNUSED(env); WINPR_UNUSED(cls);
+    freerdp* inst = (freerdp*)instance;
+    if (!inst || !inst->context) return JNI_FALSE;
+    androidContext* afc = (androidContext*)inst->context;
+    return InterlockedCompareExchange(&afc->ahTouchReady, 0, 0) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_1send_1touch_1event(
+    JNIEnv* env, jclass cls, jlong instance, jint id, jint action, jint x, jint y)
+{
+    WINPR_UNUSED(env); WINPR_UNUSED(cls);
+    freerdp* inst = (freerdp*)instance;
+    if (!inst || !inst->context || action < 0 || action > 4) return JNI_FALSE;
+    androidContext* afc = (androidContext*)inst->context;
+    if (action != 4 && (id < 0 || id >= 32 || x < 0 || y < 0 ||
+        !InterlockedCompareExchange(&afc->ahTouchReady, 0, 0))) return JNI_FALSE;
+    ANDROID_EVENT_TOUCH* event = calloc(1, sizeof(*event));
+    if (!event) return JNI_FALSE;
+    event->generation = InterlockedCompareExchange(&afc->ahTouchGeneration, 0, 0);
+    event->type = EVENT_TYPE_TOUCH;
+    event->id = id; event->action = action; event->x = x; event->y = y;
+    if (!android_push_event(inst, (ANDROID_EVENT*)event))
+    {
+        free(event);
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }

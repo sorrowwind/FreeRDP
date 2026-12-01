@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ah_resize_diagnostics_title">Resize diagnostics</string>
+    <string name="ah_resize_diagnostics_info">Only resize events, screen dimensions and connection state are recorded. No computer names, credentials or screen contents. The last 200 events stay in memory until the app process exits. Sharing happens only when you choose a destination. Close and reopen this dialog for a fresh snapshot.</string>
+    <string name="ah_resize_diagnostics_share">Share report</string>
+    <string name="ah_resize_diagnostics_share_unavailable">No app is available to share the report.</string>
+</resources>

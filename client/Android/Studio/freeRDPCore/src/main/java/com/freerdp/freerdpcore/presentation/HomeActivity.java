@@ -23,6 +23,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.FileProvider;
 import android.util.Log;
 import android.view.Menu;
+import android.view.View;
 import android.view.MenuInflater;
 import android.view.MenuItem;
 
@@ -50,7 +51,11 @@ public class HomeActivity extends AppCompatActivity
 
 	private HomeBinding binding;
 	private HomeViewModel viewModel;
+    private TailnetReminder tailnetReminder;
 	private BookmarkListAdapter bookmarkListAdapter;
+    private final Runnable refreshConnectionCards = () -> {
+        if (bookmarkListAdapter != null) bookmarkListAdapter.notifyDataSetChanged();
+    };
 	private MenuItem searchMenuItem;
 	private SearchView searchView;
 
@@ -92,6 +97,12 @@ public class HomeActivity extends AppCompatActivity
 		}
 
 		viewModel = new ViewModelProvider(this).get(HomeViewModel.class);
+        tailnetReminder = new TailnetReminder(this, this::renderTailnetReminder);
+        viewModel.getTailnetTargets().observe(this, tailnetReminder::setTargets);
+        binding.tailnetDismiss.setOnClickListener(v -> {
+            viewModel.tailnetDismissal.dismiss();
+            binding.tailnetReminder.setVisibility(View.GONE);
+        });
 
 		bookmarkListAdapter = new BookmarkListAdapter();
 		bookmarkListAdapter.setCallbacks(new BookmarkListAdapter.Callbacks() {
@@ -166,8 +177,30 @@ public class HomeActivity extends AppCompatActivity
 	{
 		super.onResume();
 		Log.v(TAG, "HomeActivity.onResume");
+        com.freerdp.freerdpcore.utils.BookmarkConnectionHistory.addListener(refreshConnectionCards);
 		viewModel.loadBookmarks(viewModel.getCurrentQuery());
+        viewModel.refreshTailnetTargets();
+        tailnetReminder.start();
 	}
+
+    @Override protected void onPause() {
+        tailnetReminder.stop();
+        com.freerdp.freerdpcore.utils.BookmarkConnectionHistory.removeListener(refreshConnectionCards);
+        super.onPause();
+    }
+
+    private void renderTailnetReminder(TailnetReminder.Status status) {
+        status = viewModel.tailnetDismissal.visibleStatus(status);
+        if (status == TailnetReminder.Status.NOT_NEEDED || status == TailnetReminder.Status.COMPATIBLE) {
+            binding.tailnetReminder.setVisibility(View.GONE);
+            return;
+        }
+        int message = status == TailnetReminder.Status.NOT_VISIBLE
+            ? R.string.ah_tailnet_not_visible : R.string.ah_tailnet_unconfirmed;
+        String text = getString(message);
+        if (!text.contentEquals(binding.tailnetText.getText())) binding.tailnetText.setText(text);
+        binding.tailnetReminder.setVisibility(View.VISIBLE);
+    }
 
 	@Override protected void onSaveInstanceState(Bundle outState)
 	{
@@ -203,6 +236,10 @@ public class HomeActivity extends AppCompatActivity
 			Intent helpIntent = new Intent(this, HelpActivity.class);
 			startActivity(helpIntent);
 		}
+        else if (itemId == R.id.resizeDiagnostics)
+        {
+            showResizeDiagnostics();
+        }
 		else if (itemId == R.id.about)
 		{
 			Intent aboutIntent = new Intent(this, AboutActivity.class);
@@ -211,6 +248,27 @@ public class HomeActivity extends AppCompatActivity
 
 		return true;
 	}
+
+    private void showResizeDiagnostics() {
+        final String report = com.freerdp.freerdpcore.utils.ResizeDiagnostics.snapshot();
+        new androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.ah_resize_diagnostics_title)
+            .setMessage(getString(R.string.ah_resize_diagnostics_info) + "\n\n" + report)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.ah_resize_diagnostics_share, (dialog, which) -> {
+                // Deliberate share only. Do not copy to clipboard: RDP clipboard sync may be active.
+                Intent share = new Intent(Intent.ACTION_SEND);
+                share.setType("text/plain");
+                share.putExtra(Intent.EXTRA_TEXT, report);
+                try {
+                    startActivity(Intent.createChooser(share,
+                        getString(R.string.ah_resize_diagnostics_share)));
+                } catch (android.content.ActivityNotFoundException error) {
+                    Toast.makeText(this, R.string.ah_resize_diagnostics_share_unavailable,
+                        Toast.LENGTH_LONG).show();
+                }
+            }).show();
+    }
 
 	private void shareRdpFile(BookmarkBase bookmark)
 	{

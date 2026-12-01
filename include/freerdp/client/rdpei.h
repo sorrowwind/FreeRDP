@@ -101,6 +101,10 @@ extern "C"
 		WINPR_ATTR_NODISCARD pcRdpeiPenRawEventVA PenRawEventVA;
 
 		UINT32 clientFeaturesMask;
+
+		/* AH: append-only; requires matching rebuilt client library. */
+		BOOL (*IsReady)(RdpeiClientContext* context);
+		void (*ReadyChanged)(RdpeiClientContext* context, BOOL ready);
 	};
 
 #ifdef __cplusplus

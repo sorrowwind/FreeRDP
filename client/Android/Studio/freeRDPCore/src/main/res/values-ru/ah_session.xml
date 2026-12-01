@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ah_toolbar_handle">Управление: нажмите, чтобы раскрыть, потяните, чтобы переместить</string>
+    <string name="ah_session_channel">Удалённый рабочий стол</string>
+    <string name="ah_session_title">RDP-сеанс активен</string>
+    <string name="ah_session_body">Соединение поддерживается при переключении приложений. Android всё ещё может его остановить.</string>
+    <string name="ah_session_duration">Длительность сессии</string>
+    <string name="ah_session_disconnect">Завершить сессию</string>
+    <string name="ah_session_ending">Отключение…</string>
+    <string name="ah_session_computer_unknown">Удалённый компьютер</string>
+</resources>

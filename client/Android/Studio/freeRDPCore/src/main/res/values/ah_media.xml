@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ah_media_title">Windows media controls</string>
+    <string name="ah_media_play_pause">Play / pause</string>
+    <string name="ah_media_stop">Stop playback</string>
+    <string name="ah_media_previous">Previous track</string>
+    <string name="ah_media_next">Next track</string>
+    <string name="ah_media_close">Close media controls</string>
+</resources>

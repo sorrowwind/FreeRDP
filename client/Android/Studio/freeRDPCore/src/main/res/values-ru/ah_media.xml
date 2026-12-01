@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ah_media_title">Медиа · Windows</string>
+    <string name="ah_media_play_pause">Воспроизвести / пауза</string>
+    <string name="ah_media_stop">Остановить воспроизведение</string>
+    <string name="ah_media_previous">Предыдущий трек</string>
+    <string name="ah_media_next">Следующий трек</string>
+    <string name="ah_media_close">Закрыть медиапанель</string>
+</resources>

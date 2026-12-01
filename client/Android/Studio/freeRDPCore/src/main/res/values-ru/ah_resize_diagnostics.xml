@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ah_resize_diagnostics_title">Диагностика изменения размера</string>
+    <string name="ah_resize_diagnostics_info">Записываются только события изменения размера, размеры экрана и состояние соединения. Без имён компьютеров, паролей и содержимого экрана. Последние 200 событий хранятся в памяти до завершения процесса приложения. Отправка выполняется только после выбора получателя. Чтобы обновить отчёт, закрой и снова открой это окно.</string>
+    <string name="ah_resize_diagnostics_share">Поделиться отчётом</string>
+    <string name="ah_resize_diagnostics_share_unavailable">Нет приложения для отправки отчёта.</string>
+</resources>

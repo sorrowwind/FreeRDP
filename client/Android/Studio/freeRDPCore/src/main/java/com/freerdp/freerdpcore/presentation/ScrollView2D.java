@@ -66,6 +66,7 @@ public class ScrollView2D extends FrameLayout
 	private long mLastScroll;
 	private Scroller mScroller;
 	private boolean scrollEnabled = true;
+    private boolean touchPanningEnabled = true;
 	/**
 	 * Flag to indicate that we are moving focus ourselves. This is so the
 	 * code that watches for focus changes initiated outside this TwoDScrollView
@@ -185,7 +186,15 @@ public class ScrollView2D extends FrameLayout
 	/**
 	 * Disable/Enable scrolling
 	 */
-	public void setScrollEnabled(boolean enable)
+	public void setTouchPanningEnabled(boolean enabled) {
+        touchPanningEnabled = enabled;
+        if (!enabled) {
+            mIsBeingDragged = false;
+            mScroller.abortAnimation();
+        }
+    }
+
+    public void setScrollEnabled(boolean enable)
 	{
 		scrollEnabled = enable;
 	}
@@ -272,6 +281,8 @@ public class ScrollView2D extends FrameLayout
 
 	@Override public boolean onInterceptTouchEvent(MotionEvent ev)
 	{
+        // SessionView owns all touch routing. Programmatic pan remains available.
+        if (!touchPanningEnabled) return false;
 		/*
 		 * This method JUST determines whether we want to intercept the motion.
 		 * If we return true, onMotionEvent will be called and we do the actual
@@ -349,6 +360,7 @@ public class ScrollView2D extends FrameLayout
 
 	@Override public boolean onTouchEvent(MotionEvent ev)
 	{
+        if (!touchPanningEnabled) return false;
 
 		if (ev.getAction() == MotionEvent.ACTION_DOWN && ev.getEdgeFlags() != 0)
 		{
@@ -1141,8 +1153,11 @@ public class ScrollView2D extends FrameLayout
 			int top;
 			if (contentH == lastCenterContentH)
 			{
-				// viewport-only change (e.g. keyboard): keep position, don't re-center
-				top = lastCenterTop;
+				// Preserve position where possible, but never retain an offset that
+				// pushes fitting content behind the newly opened keyboard.
+				top = Math.max(getPaddingTop(), Math.min(lastCenterTop,
+				    getPaddingTop() + Math.max(0, usableH - contentH)));
+				lastCenterTop = top;
 			}
 			else
 			{
@@ -1154,8 +1169,10 @@ public class ScrollView2D extends FrameLayout
 			             top + child.getMeasuredHeight());
 		}
 
-		// Calling this with the present values causes it to re-clamp them
-		scrollTo(getScrollX(), getScrollY());
+		// Apply gesture deltas only after child layout, then clamp to its new bounds.
+        int dx = gesturePendingX, dy = gesturePendingY;
+        gesturePendingX = gesturePendingY = 0;
+        scrollTo(getScrollX() + dx, getScrollY() + dy);
 	}
 
 	@Override protected void onSizeChanged(int w, int h, int oldw, int oldh)
@@ -1236,12 +1253,29 @@ public class ScrollView2D extends FrameLayout
 	 * <p>
 	 * <p>This version also clamps the scrolling to the bounds of our child.
 	 */
+    private int gesturePendingX, gesturePendingY;
+    /** Preserve pinch anchor/pan deltas until the new zoomed child bounds exist. */
+    public void scrollGestureBy(int dx, int dy) {
+        if (isLayoutRequested()) {
+            gesturePendingX += dx;
+            gesturePendingY += dy;
+        } else {
+            scrollBy(dx, dy);
+        }
+    }
+
 	public void scrollTo(int x, int y)
 	{
 		// we rely on the fact the View.scrollBy calls scrollTo.
 		if (getChildCount() > 0)
 		{
 			View child = getChildAt(0);
+			SessionView sv = findViewById(R.id.sessionView);
+			// Pointer reach padding must not retain a pan offset over a fully fitted desktop.
+			if (sv != null) {
+				if (child.getWidth() - sv.getTouchPointerPaddingWidth() <= getWidth() - getPaddingLeft() - getPaddingRight()) x = 0;
+				if (child.getHeight() - sv.getTouchPointerPaddingHeight() <= getHeight() - getPaddingTop() - getPaddingBottom()) y = 0;
+			}
 			x = clamp(x, getWidth() - getPaddingRight() - getPaddingLeft(), child.getWidth());
 			y = clamp(y, getHeight() - getPaddingBottom() - getPaddingTop(), child.getHeight());
 			if (x != getScrollX() || y != getScrollY())

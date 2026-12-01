@@ -22,11 +22,22 @@
 #define EVENT_TYPE_KEY_UNICODE 4
 #define EVENT_TYPE_CLIPBOARD 5
 #define EVENT_TYPE_KEY_AS_UNICODE 6
+#define EVENT_TYPE_TOUCH 7
 
 typedef struct
 {
 	int type;
 } ANDROID_EVENT;
+
+typedef struct
+{
+	int type;
+	LONG generation;
+	INT32 id, action, x, y; /* action 0 down, 1 move, 2 up, 3 cancel, 4 cancel all */
+} ANDROID_EVENT_TOUCH;
+
+FREERDP_LOCAL void android_touch_refresh(freerdp* inst);
+FREERDP_LOCAL void android_touch_cancel_all(freerdp* inst);
 
 typedef struct
 {

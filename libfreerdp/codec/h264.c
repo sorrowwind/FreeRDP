@@ -33,6 +33,7 @@
 #include <freerdp/codec/region.h>
 
 #include "h264.h"
+#include <winpr/sysinfo.h>
 
 #define TAG FREERDP_TAG("codec")
 
@@ -155,7 +156,24 @@ static int log_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSi
 	WINPR_ASSERT(h264->subsystem);
 	WINPR_ASSERT(h264->subsystem->Decompress);
 
+    const UINT64 ahStarted = GetTickCount64();
 	const int status = h264->subsystem->Decompress(h264, pSrcData, SrcSize);
+    const UINT64 ahNow = GetTickCount64();
+    const UINT64 ahElapsed = ahNow - ahStarted;
+    h264->ahDiagCalls++;
+    h264->ahDiagTotalMs += ahElapsed;
+    if (ahElapsed > h264->ahDiagMaxMs) h264->ahDiagMaxMs = ahElapsed;
+    if (status < 0) h264->ahDiagFailures++;
+    if (h264->ahDiagLastMs == 0) h264->ahDiagLastMs = ahNow;
+    if (ahNow - h264->ahDiagLastMs >= 5000) {
+        WLog_Print(h264->log, WLOG_INFO,
+                   "AH.Performance decoder=%s calls=%" PRIu64 " totalMs=%" PRIu64
+                   " maxMs=%" PRIu64 " failures=%" PRIu64,
+                   h264->subsystem->name, h264->ahDiagCalls, h264->ahDiagTotalMs,
+                   h264->ahDiagMaxMs, h264->ahDiagFailures);
+        h264->ahDiagLastMs=ahNow;
+        h264->ahDiagCalls=h264->ahDiagTotalMs=h264->ahDiagMaxMs=h264->ahDiagFailures=0;
+    }
 	if (status < 0)
 	{
 		WLog_Print(h264->log, WLOG_WARN, "H264 decompress failed with %d", status);
@@ -921,6 +939,7 @@ static BOOL h264_context_init(H264_CONTEXT* h264)
 		if (subsystem->Init(h264))
 		{
 			h264->subsystem = subsystem;
+            WLog_Print(h264->log, WLOG_INFO, "AH.Codec selected backend=%s", subsystem->name);
 			return TRUE;
 		}
 	}

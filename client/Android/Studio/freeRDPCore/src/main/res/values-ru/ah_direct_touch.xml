@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ah_direct_touch_off">Прямые касания: выкл.</string>
+    <string name="ah_direct_touch_on">Прямые касания: вкл.</string>
+    <string name="ah_direct_touch_enabled_hint">Прямые касания включены. Жесты обрабатывает Windows; локальные масштабирование и прокрутка отключены. Повторное нажатие на значок пальца вернёт обычный режим.</string>
+    <string name="ah_direct_touch_disabled_hint">Прямые касания выключены. Обычные жесты мыши и навигации восстановлены.</string>
+    <string name="ah_direct_touch_unavailable">Соединение ещё не согласовало ввод касаниями (RDPEI). Обычное управление сохранено.</string>
+    <string name="ah_direct_touch_lost">Передача касаний прервалась. Жест отменён без переключения на мышь. Выключи «Прямые касания», чтобы вернуться к обычному управлению.</string>
+</resources>

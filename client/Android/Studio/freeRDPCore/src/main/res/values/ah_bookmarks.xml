@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ah_bookmark_border">#C9CDD2</color>
+    <string name="ah_bookmark_connected">Session connected</string>
+    <string name="ah_bookmark_connecting">Connecting…</string>
+    <string name="ah_bookmark_no_session">No active session</string>
+    <string name="ah_bookmark_last">Last successful connection: %1$s</string>
+    <string name="ah_bookmark_no_history">No successful connection recorded yet</string>
+    <string name="ah_bookmark_endpoint">%1$s · RDP %2$d</string>
+    <string name="ah_bookmark_gateway"> · Gateway</string>
+    <string name="ah_bookmark_actions">Actions for %1$s</string>
+    <string name="ah_bookmark_save">Save %1$s as a computer</string>
+</resources>

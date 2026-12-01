@@ -11,6 +11,7 @@
 package com.freerdp.freerdpcore.utils;
 
 import android.content.ContentProvider;
+import android.content.Context;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
@@ -21,8 +22,10 @@ import java.io.OutputStream;
 
 public class ClipboardImageProvider extends ContentProvider
 {
-	public static final String AUTHORITY = "com.freerdp.freerdpcore.clipboard";
-	public static final Uri CONTENT_URI = Uri.parse("content://" + AUTHORITY + "/image");
+	public static Uri contentUri(Context context)
+	{
+		return Uri.parse("content://" + context.getPackageName() + ".clipboard/image");
+	}
 
 	private static volatile byte[] sImageData;
 

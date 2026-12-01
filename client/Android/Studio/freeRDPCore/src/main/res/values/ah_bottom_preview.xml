@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ah_bottom_preview_button">Local bottom-128 preview</string>
+    <string name="ah_bottom_preview_title">Frozen bottom rows</string>
+    <string name="ah_bottom_preview_info">A frozen local sample taken before this dialog opened. Not a fix and not a live view. Opening a dialog can change focus or insets after capture. Nothing is saved or shared.</string>
+    <string name="ah_bottom_preview_image">Frozen copy of the bottom framebuffer rows</string>
+    <string name="ah_bottom_preview_close">Close</string>
+    <string name="ah_bottom_preview_unavailable">The local preview is unavailable or exceeds the safe size limit.</string>
+</resources>

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pref_title_key_panel_edge">Extra keys position</string>
+    <string name="key_panel_edge_bottom">Bottom</string>
+    <string name="key_panel_edge_top">Top</string>
+    <string name="key_panel_edge_left">Left</string>
+    <string name="key_panel_edge_right">Right</string>
+    <string name="pref_key_key_panel_edge" translatable="false">ui.key_panel_edge</string>
+    <string-array name="key_panel_edge_labels">
+        <item>@string/key_panel_edge_bottom</item>
+        <item>@string/key_panel_edge_top</item>
+        <item>@string/key_panel_edge_left</item>
+        <item>@string/key_panel_edge_right</item>
+    </string-array>
+    <string-array name="key_panel_edge_values" translatable="false">
+        <item>bottom</item>
+        <item>top</item>
+        <item>left</item>
+        <item>right</item>
+    </string-array>
+</resources>

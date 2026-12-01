@@ -237,6 +237,12 @@ public class ApplicationSettingsActivity
 		return preferences;
 	}
 
+    static KeyboardPanelDock.Edge getKeyPanelEdge(Context context)
+    {
+        return KeyboardPanelDock.Edge.parse(PreferenceManager.getDefaultSharedPreferences(context)
+            .getString(context.getString(R.string.pref_key_key_panel_edge), "bottom"));
+    }
+
 	public static int getDisconnectTimeout(Context context)
 	{
 		SharedPreferences preferences = get(context);

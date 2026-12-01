@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ah_toolbar_handle">Session controls: tap to expand, drag to move</string>
+    <string name="ah_session_channel">Remote desktop sessions</string>
+    <string name="ah_session_title">RDP session active</string>
+    <string name="ah_session_body">Connection kept active while you switch apps. Android may still stop it.</string>
+    <string name="ah_session_duration">Session duration</string>
+    <string name="ah_session_disconnect">End session</string>
+    <string name="ah_session_ending">Disconnecting…</string>
+    <string name="ah_session_computer_unknown">Remote computer</string>
+</resources>

@@ -21,7 +21,6 @@ package com.freerdp.freerdpcore.utils;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Message;
-import android.util.DisplayMetrics;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 
@@ -30,9 +29,6 @@ public class GestureDetector
 
 	private static final int TAP_TIMEOUT = 100;
 	private static final int DOUBLE_TAP_TIMEOUT = 200;
-	// Distance a touch can wander before we think the user is the first touch in a sequence of
-	// double tap
-	private static final int LARGE_TOUCH_SLOP = 18;
 	// Distance between the first touch and second touch to still be considered a double tap
 	private static final int DOUBLE_TAP_SLOP = 100;
 	// constants for Message.what used by GestureHandler below
@@ -42,16 +38,15 @@ public class GestureDetector
 	private final Handler mHandler;
 	private final OnGestureListener mListener;
 	private int mTouchSlopSquare;
-	private int mLargeTouchSlopSquare;
 	private int mDoubleTapSlopSquare;
 	private int mLongpressTimeout = 100;
+	private long mLongPressDeadline;
 	private OnDoubleTapListener mDoubleTapListener;
 	private boolean mStillDown;
 	private boolean mInLongPress;
 	private boolean mAlwaysInTapRegion;
-	private boolean mAlwaysInBiggerTapRegion;
 	private MotionEvent mCurrentDownEvent;
-	private MotionEvent mPreviousUpEvent;
+	private long mFirstTapUpTime = -1;
 	/**
 	 * True when the user is still touching for the second tap (down, move, and
 	 * up events). Can only be true if there is a double tap listener attached.
@@ -139,26 +134,23 @@ public class GestureDetector
 		mIgnoreMultitouch = ignoreMultitouch;
 
 		// Fallback to support pre-donuts releases
-		int touchSlop, largeTouchSlop, doubleTapSlop;
+		int touchSlop, doubleTapSlop;
 		if (context == null)
 		{
 			// noinspection deprecation
 			touchSlop = ViewConfiguration.getTouchSlop();
-			largeTouchSlop = touchSlop + 2;
 			doubleTapSlop = DOUBLE_TAP_SLOP;
 		}
 		else
 		{
-			final DisplayMetrics metrics = context.getResources().getDisplayMetrics();
-			final float density = metrics.density;
 			final ViewConfiguration configuration = ViewConfiguration.get(context);
 			touchSlop = configuration.getScaledTouchSlop();
-			largeTouchSlop = (int)(density * LARGE_TOUCH_SLOP + 0.5f);
 			doubleTapSlop = configuration.getScaledDoubleTapSlop();
 		}
 		mTouchSlopSquare = touchSlop * touchSlop;
-		mLargeTouchSlopSquare = largeTouchSlop * largeTouchSlop;
-		mDoubleTapSlopSquare = doubleTapSlop * doubleTapSlop;
+		// Remote clicks in a valid pair share one desktop point. Keep the local tolerance
+		// small enough that quickly tapping adjacent controls remains two distinct clicks.
+		mDoubleTapSlopSquare = Math.min(doubleTapSlop * doubleTapSlop, 4 * mTouchSlopSquare);
 	}
 
 	/**
@@ -198,6 +190,13 @@ public class GestureDetector
 	public void setLongPressTimeout(int timeout)
 	{
 		mLongpressTimeout = timeout;
+	}
+
+	/** Uptime deadline of the active one-finger hold, or 0 if no hold qualifies. */
+	public long getPendingLongPressDeadline()
+	{
+		return mIsLongpressEnabled && mStillDown && mAlwaysInTapRegion && !mInLongPress &&
+		       !mIsDoubleTapping ? mLongPressDeadline : 0;
 	}
 
 	/**
@@ -242,12 +241,9 @@ public class GestureDetector
 			case MotionEvent.ACTION_DOWN:
 				if (mDoubleTapListener != null)
 				{
-					boolean hadTapMessage = mHandler.hasMessages(TAP);
-					if (hadTapMessage)
-						mHandler.removeMessages(TAP);
-					if ((mCurrentDownEvent != null) && (mPreviousUpEvent != null) &&
-					    hadTapMessage &&
-					    isConsideredDoubleTap(mCurrentDownEvent, mPreviousUpEvent, ev))
+					mHandler.removeMessages(TAP);
+					if (mCurrentDownEvent != null && mFirstTapUpTime >= 0 &&
+					    isConsideredDoubleTap(mCurrentDownEvent, mFirstTapUpTime, ev))
 					{
 						// This is a second tap
 						mIsDoubleTapping = true;
@@ -256,12 +252,8 @@ public class GestureDetector
 						// Give a callback with down event of the double-tap
 						handled |= mDoubleTapListener.onDoubleTapEvent(ev);
 					}
-					else
-					{
-						// This is a first tap
-						mHandler.sendEmptyMessageDelayed(TAP, DOUBLE_TAP_TIMEOUT);
-					}
 				}
+				mFirstTapUpTime = -1; // A completed tap can only be the start of one pair.
 
 				mLastMotionX = x;
 				mLastMotionY = y;
@@ -271,16 +263,16 @@ public class GestureDetector
 				}
 				mCurrentDownEvent = MotionEvent.obtain(ev);
 				mAlwaysInTapRegion = true;
-				mAlwaysInBiggerTapRegion = true;
 				mStillDown = true;
 				mInLongPress = false;
 
+				mLongPressDeadline = 0;
 				if (mIsLongpressEnabled)
 				{
 					mHandler.removeMessages(LONG_PRESS);
-					mHandler.sendEmptyMessageAtTime(LONG_PRESS, mCurrentDownEvent.getDownTime() +
-					                                                TAP_TIMEOUT +
-					                                                mLongpressTimeout);
+					mLongPressDeadline = mCurrentDownEvent.getDownTime() + TAP_TIMEOUT +
+					                     mLongpressTimeout;
+					mHandler.sendEmptyMessageAtTime(LONG_PRESS, mLongPressDeadline);
 				}
 				mHandler.sendEmptyMessageAtTime(SHOW_PRESS,
 				                                mCurrentDownEvent.getDownTime() + TAP_TIMEOUT);
@@ -313,10 +305,6 @@ public class GestureDetector
 						mHandler.removeMessages(SHOW_PRESS);
 						mHandler.removeMessages(LONG_PRESS);
 					}
-					if (distance > mLargeTouchSlopSquare)
-					{
-						mAlwaysInBiggerTapRegion = false;
-					}
 					handled = mListener.onScroll(mCurrentDownEvent, ev, scrollX, scrollY);
 				}
 				else if ((Math.abs(scrollX) >= 1) || (Math.abs(scrollY) >= 1))
@@ -329,7 +317,6 @@ public class GestureDetector
 
 			case MotionEvent.ACTION_UP:
 				mStillDown = false;
-				MotionEvent currentUpEvent = MotionEvent.obtain(ev);
 				if (mIsDoubleTapping)
 				{
 					// Finally, give the up event of the double-tap
@@ -344,17 +331,13 @@ public class GestureDetector
 				else if (mAlwaysInTapRegion)
 				{
 					handled = mListener.onSingleTapUp(mCurrentDownEvent);
+					if (handled && mDoubleTapListener != null)
+					{
+						// Input event time, not a delayed main-thread message, defines a valid pair.
+						mFirstTapUpTime = ev.getEventTime();
+						mHandler.sendEmptyMessageAtTime(TAP, mFirstTapUpTime + DOUBLE_TAP_TIMEOUT);
+					}
 				}
-				else
-				{
-					// A fling must travel the minimum tap distance
-				}
-				if (mPreviousUpEvent != null)
-				{
-					mPreviousUpEvent.recycle();
-				}
-				// Hold the event we obtained above - listeners may have changed the original.
-				mPreviousUpEvent = currentUpEvent;
 				mIsDoubleTapping = false;
 				mHandler.removeMessages(SHOW_PRESS);
 				mHandler.removeMessages(LONG_PRESS);
@@ -376,27 +359,24 @@ public class GestureDetector
 		                            // when a 2-Finger tap is performed
 		mIsDoubleTapping = false;
 		mStillDown = false;
+		mFirstTapUpTime = -1;
 		if (mInLongPress)
 		{
 			mInLongPress = false;
 		}
 	}
 
-	private boolean isConsideredDoubleTap(MotionEvent firstDown, MotionEvent firstUp,
+	private boolean isConsideredDoubleTap(MotionEvent firstDown, long firstUpTime,
 	                                      MotionEvent secondDown)
 	{
-		if (!mAlwaysInBiggerTapRegion)
+		long gap = secondDown.getEventTime() - firstUpTime;
+		if (gap < 0 || gap > DOUBLE_TAP_TIMEOUT)
 		{
 			return false;
 		}
 
-		if (secondDown.getEventTime() - firstUp.getEventTime() > DOUBLE_TAP_TIMEOUT)
-		{
-			return false;
-		}
-
-		int deltaX = (int)firstDown.getX() - (int)secondDown.getX();
-		int deltaY = (int)firstDown.getY() - (int)secondDown.getY();
+		float deltaX = firstDown.getX() - secondDown.getX();
+		float deltaY = firstDown.getY() - secondDown.getY();
 		return (deltaX * deltaX + deltaY * deltaY < mDoubleTapSlopSquare);
 	}
 

@@ -112,6 +112,7 @@ public class SessionInputManager
 	{
 		if (keyboard.getVisibility() == View.VISIBLE)
 		{
+			sessionView.finishImeContext();
 			hideKeyboards();
 		}
 		else
@@ -125,6 +126,7 @@ public class SessionInputManager
 	// Called from onPause and back-press handling.
 	public void hideKeyboards()
 	{
+        sessionView.resetImeContext();
 		keyboard.setExpanded(false, false);
 		keyboard.setVisibility(View.GONE);
 		setSoftInputState(false);
@@ -148,6 +150,7 @@ public class SessionInputManager
 			return true;
 		}
 
+		sessionView.finishImeContext();
 		hideKeyboards();
 		return true;
 	}
@@ -187,6 +190,8 @@ public class SessionInputManager
 		if (state)
 		{
 			sessionView.requestFocus();
+            // Fresh input channel after an IME close/reopen or prior focus loss.
+            sessionView.resetImeContext();
 			mgr.showSoftInput(sessionView, InputMethodManager.SHOW_IMPLICIT);
 		}
 		else
@@ -200,6 +205,9 @@ public class SessionInputManager
 	// Cancels any pending delayed-move events; called on connection failure / disconnect.
 	public void cancelPendingEvents()
 	{
+        sessionView.resetImeContext();
+        sessionView.cancelTouchGestures();
+        if (instance != 0) LibFreeRDP.cancelTouchContacts(instance);
 		handler.removeMessages(MSG_SEND_MOVE_EVENT);
 	}
 
@@ -223,6 +231,8 @@ public class SessionInputManager
 	// Forwards an Android hardware-keyboard event into the session.
 	public boolean onAndroidKeyEvent(KeyEvent event)
 	{
+        sessionView.drainImeContext();
+        sessionView.resetImeContext();
 		if (instance == 0)
 			return false;
 		// Read on every key, so a change in the settings applies without reconnecting.
@@ -252,13 +262,68 @@ public class SessionInputManager
 			return false;
 		if (!ApplicationSettingsActivity.getUseBackAsAltf4(context))
 			return false;
+        sessionView.drainImeContext();
+        sessionView.resetImeContext();
 		keyboardMapper.sendAltF4();
 		return true;
 	}
 
-	// Toggles touch-pointer overlay visibility (driven by the menu).
+    public boolean onRemoteMediaKey(int virtualKeyCode) {
+        sessionView.resetImeContext();
+        return instance != 0 && com.freerdp.freerdpcore.utils.RemoteMediaKeys.send(
+            virtualKeyCode, (key, down) -> LibFreeRDP.sendKeyEvent(instance, key, down));
+    }
+
+    @Override public boolean onSessionViewImeEdit(int backspaces, String append) {
+        if (instance == 0 || backspaces < 0 || backspaces > 4096 ||
+            !LibFreeRDP.isUnicodeInputSupported(instance)) return false;
+        for (int i = 0; i < backspaces; i++) {
+            boolean down = LibFreeRDP.sendKeyEvent(instance, 0x08, true); // VK_BACK
+            boolean up = LibFreeRDP.sendKeyEvent(instance, 0x08, false);
+            if (!down || !up) return false;
+        }
+        for (int i = 0; i < append.length(); i++) {
+            if (!LibFreeRDP.isUnicodeInputSupported(instance)) return false;
+            {
+                boolean down = LibFreeRDP.sendUnicodeKeyEvent(instance, append.charAt(i), true);
+                boolean up = LibFreeRDP.sendUnicodeKeyEvent(instance, append.charAt(i), false);
+                if (!down || !up) return false;
+            }
+        }
+        return true;
+    }
+
+    @Override public boolean onSessionViewImeKey(KeyEvent event) {
+        // Called synchronously by our IME connection, not through the hardware
+        // path which invalidates that same connection.
+        return instance != 0 && keyboardMapper.processAndroidKeyEvent(event);
+    }
+
+    public boolean setDirectTouchEnabled(boolean enabled) {
+        if (enabled && (instance == 0 || !LibFreeRDP.isTouchSupported(instance))) return false;
+        if (enabled) onTouchPointerClose();
+        sessionView.setDirectTouchEnabled(enabled);
+        cancelDelayedMoveEvent();
+        return true;
+    }
+
+    @Override public boolean onSessionViewDirectTouch(int id, int action, int x, int y) {
+        if (instance == 0 || bitmap == null || bitmap.getWidth() <= 0 || bitmap.getHeight() <= 0)
+            return false;
+        x = Math.max(0, Math.min(x, bitmap.getWidth() - 1));
+        y = Math.max(0, Math.min(y, bitmap.getHeight() - 1));
+        cancelDelayedMoveEvent();
+        return LibFreeRDP.sendTouchEvent(instance, id, action, x, y);
+    }
+
+    @Override public void onSessionViewCancelDirectTouch() {
+        if (instance != 0) LibFreeRDP.cancelTouchContacts(instance);
+    }
+
+    // Toggles touch-pointer overlay visibility (driven by the menu).
 	public void toggleTouchPointer()
 	{
+        sessionView.setDirectTouchEnabled(false);
 		if (touchPointerView.getVisibility() == View.VISIBLE)
 		{
 			touchPointerView.setVisibility(View.INVISIBLE);
@@ -311,10 +376,10 @@ public class SessionInputManager
 				mappedX = 0;
 			if (mappedY < 0)
 				mappedY = 0;
-			if (mappedX > bitmap.getWidth())
-				mappedX = bitmap.getWidth();
-			if (mappedY > bitmap.getHeight())
-				mappedY = bitmap.getHeight();
+			if (mappedX >= bitmap.getWidth())
+				mappedX = bitmap.getWidth() - 1;
+			if (mappedY >= bitmap.getHeight())
+				mappedY = bitmap.getHeight() - 1;
 		}
 		return new Point(mappedX, mappedY);
 	}
@@ -324,6 +389,7 @@ public class SessionInputManager
 
 	@Override public void onSessionViewBeginTouch()
 	{
+        sessionView.resetImeContext();
 		scrollView.setScrollEnabled(false);
 	}
 
@@ -334,6 +400,7 @@ public class SessionInputManager
 
 	@Override public void onSessionViewLeftTouch(int x, int y, boolean down)
 	{
+        if (down) sessionView.resetImeContext();
 		if (instance == 0)
 			return;
 		cancelDelayedMoveEvent();
@@ -342,14 +409,18 @@ public class SessionInputManager
 
 	@Override public void onSessionViewMiddleTouch(int x, int y, boolean down)
 	{
+        if (down) sessionView.resetImeContext();
 		if (instance == 0)
 			return;
 		cancelDelayedMoveEvent();
 		LibFreeRDP.sendCursorEvent(instance, x, y, Mouse.getMiddleButtonEvent(down));
 	}
 
+	@Override public boolean onSessionViewCanRightClick() { return instance != 0; }
+
 	@Override public void onSessionViewRightTouch(int x, int y, boolean down)
 	{
+        if (down) sessionView.resetImeContext();
 		if (instance == 0)
 			return;
 		cancelDelayedMoveEvent();
@@ -384,17 +455,36 @@ public class SessionInputManager
 		LibFreeRDP.sendCursorEvent(instance, 0, 0, Mouse.getHScrollEvent(context, right));
 	}
 
+    @Override public void onSessionViewScrollAt(int x, int y, boolean horizontal, boolean positive) {
+        if (instance == 0 || bitmap == null) return;
+        x = Math.max(0, Math.min(x, bitmap.getWidth() - 1));
+        y = Math.max(0, Math.min(y, bitmap.getHeight() - 1));
+        cancelDelayedMoveEvent();
+        // Hover and wheel target the same desktop point. No synthetic focus click.
+        LibFreeRDP.sendCursorEvent(instance, x, y, Mouse.getMoveEvent());
+        int flags = horizontal ? Mouse.getHScrollEvent(context, positive)
+                               : Mouse.getScrollEvent(context, positive);
+        LibFreeRDP.sendCursorEvent(instance, x, y, flags);
+    }
+
+    @Override public void onSessionViewPan(int distanceX, int distanceY) {
+        scrollView.scrollGestureBy(distanceX, distanceY);
+    }
+
 	// ****************************************************************************
 	// TouchPointerView.TouchPointerListener
 
 	@Override public void onTouchPointerClose()
 	{
+        handler.removeMessages(MSG_SCROLLING_REQUESTED);
+        cancelDelayedMoveEvent();
 		touchPointerView.setVisibility(View.INVISIBLE);
 		sessionView.setTouchPointerPadding(0, 0);
 	}
 
 	@Override public void onTouchPointerLeftClick(int x, int y, boolean down)
 	{
+        if (down) sessionView.resetImeContext();
 		if (instance == 0)
 			return;
 		Point p = mapScreenCoordToSessionCoord(x, y);
@@ -403,6 +493,7 @@ public class SessionInputManager
 
 	@Override public void onTouchPointerRightClick(int x, int y, boolean down)
 	{
+        if (down) sessionView.resetImeContext();
 		if (instance == 0)
 			return;
 		Point p = mapScreenCoordToSessionCoord(x, y);
@@ -411,6 +502,7 @@ public class SessionInputManager
 
 	@Override public void onTouchPointerMiddleClick(int x, int y, boolean down)
 	{
+        if (down) sessionView.resetImeContext();
 		if (instance == 0)
 			return;
 		Point p = mapScreenCoordToSessionCoord(x, y);
@@ -524,11 +616,15 @@ public class SessionInputManager
 
 	@Override public void onKey(int keycode)
 	{
+        sessionView.drainImeContext();
+        sessionView.resetImeContext();
 		keyboardMapper.processCustomKeyEvent(keycode);
 	}
 
 	@Override public void onKeyLock(int keycode)
 	{
+        sessionView.drainImeContext();
+        sessionView.resetImeContext();
 		keyboardMapper.processCustomKeyLock(keycode);
 	}
 
@@ -571,15 +667,13 @@ public class SessionInputManager
 					float[] pointerPos = touchPointerView.getPointerPosition();
 					final int ow = touchPointerView.getWidth();
 					final int oh = touchPointerView.getHeight();
-					final int pw = touchPointerView.getPointerWidth();
-					final int ph = touchPointerView.getPointerHeight();
 
-					if (pointerPos[0] >= ow - pw - SCROLLING_EDGE_MARGIN)
+					if (pointerPos[0] >= ow - 1 - SCROLLING_EDGE_MARGIN)
 						scrollX = SCROLLING_DISTANCE;
 					else if (pointerPos[0] <= SCROLLING_EDGE_MARGIN)
 						scrollX = -SCROLLING_DISTANCE;
 
-					if (pointerPos[1] >= oh - ph - SCROLLING_EDGE_MARGIN)
+					if (pointerPos[1] >= oh - 1 - SCROLLING_EDGE_MARGIN)
 						scrollY = SCROLLING_DISTANCE;
 					else if (pointerPos[1] <= SCROLLING_EDGE_MARGIN)
 						scrollY = -SCROLLING_DISTANCE;
@@ -612,36 +706,23 @@ public class SessionInputManager
 
 		@Override public boolean onScaleBegin(ScaleGestureDetector detector)
 		{
+            scaleFactor = sessionView.getUserZoom();
 			scrollView.setScrollEnabled(false);
 			return true;
 		}
 
 		@Override public boolean onScale(ScaleGestureDetector detector)
 		{
-			// calc scale factor
-			scaleFactor *= detector.getScaleFactor();
-			scaleFactor = Math.max(SessionView.MIN_SCALE_FACTOR,
-			                       Math.min(scaleFactor, SessionView.MAX_SCALE_FACTOR));
-			sessionView.setZoom(scaleFactor);
-
-			if (!sessionView.isAtMinZoom() && !sessionView.isAtMaxZoom())
-			{
-				// transform scroll origin to the new zoom space
-				float transOriginX = scrollView.getScrollX() * detector.getScaleFactor();
-				float transOriginY = scrollView.getScrollY() * detector.getScaleFactor();
-
-				// transform center point to the zoomed space
-				float transCenterX =
-				    (scrollView.getScrollX() + detector.getFocusX()) * detector.getScaleFactor();
-				float transCenterY =
-				    (scrollView.getScrollY() + detector.getFocusY()) * detector.getScaleFactor();
-
-				// scroll by the difference between the distance of the
-				// transformed center/origin point and their old distance
-				// (focusX/Y)
-				scrollView.scrollBy((int)((transCenterX - transOriginX) - detector.getFocusX()),
-				                    (int)((transCenterY - transOriginY) - detector.getFocusY()));
-			}
+            float oldZoom = sessionView.getUserZoom();
+            float nextZoom = Math.max(SessionView.MIN_SCALE_FACTOR,
+                Math.min(oldZoom * detector.getScaleFactor(), SessionView.MAX_SCALE_FACTOR));
+            float ratio = nextZoom / oldZoom;
+            scaleFactor = nextZoom;
+            sessionView.setZoom(nextZoom);
+            // Focus is already in child coordinates; do not add parent scroll twice.
+            // Use the actual clamped ratio, including the final step to a zoom limit.
+            scrollView.scrollGestureBy(Math.round(detector.getFocusX() * (ratio - 1f)),
+                                Math.round(detector.getFocusY() * (ratio - 1f)));
 
 			return true;
 		}

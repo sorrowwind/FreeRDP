@@ -19,7 +19,6 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.BitmapDrawable;
 import android.os.Build;
-import android.text.InputType;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.view.InputDevice;
@@ -36,10 +35,14 @@ import androidx.annotation.NonNull;
 import androidx.core.view.ViewConfigurationCompat;
 
 import com.freerdp.freerdpcore.application.SessionState;
-import com.freerdp.freerdpcore.utils.DoubleGestureDetector;
+import com.freerdp.freerdpcore.utils.TouchGestureState;
+import com.freerdp.freerdpcore.utils.DirectTouchState;
+import com.freerdp.freerdpcore.R;
+import com.freerdp.freerdpcore.utils.ScrollTarget;
 import com.freerdp.freerdpcore.utils.GestureDetector;
 
-import java.util.Stack;
+import com.freerdp.freerdpcore.utils.DirtyRegionBatch;
+import com.freerdp.freerdpcore.utils.TouchScrollAccumulator;
 
 public class SessionView extends View
 {
@@ -51,7 +54,10 @@ public class SessionView extends View
 	private int width;
 	private int height;
 	private BitmapDrawable surface;
-	private Stack<Rect> invalidRegions;
+	private final DirtyRegionBatch invalidRegions = new DirtyRegionBatch();
+    private long diagnosticLastNanos = System.nanoTime();
+    private long diagnosticUpdates, diagnosticBatches, diagnosticMaxWaitNanos, diagnosticCopyNanos;
+    private long diagnosticDrawNanos, diagnosticDrawCount;
 	private int touchPointerPaddingWidth = 0;
 	private int touchPointerPaddingHeight = 0;
 	private SessionViewListener sessionViewListener = null;
@@ -59,10 +65,45 @@ public class SessionView extends View
 	private boolean railMode = false;
 	// helpers for scaling gesture handling
 	private float scaleFactor = 1.0f;
+	private float userScaleFactor = 1.0f;
+	private int imeViewportWidth, imeViewportHeight;
+	private boolean keyboardViewport;
 	private Matrix scaleMatrix;
 	private Matrix invScaleMatrix;
 	private RectF invalidRegionF;
 	private GestureDetector gestureDetector;
+	private LongPressRing longPressRing;
+	private boolean tapDragging;
+    private boolean tapDragMoved;
+    private float tapDragStartX, tapDragStartY;
+    private int tapDragSlopSquared;
+    private int firstTapRemoteX, firstTapRemoteY;
+    private RemoteInputConnection imeConnection;
+    private boolean imeRestartPending, imeDetaching;
+    private final java.util.concurrent.atomic.AtomicInteger imeGeneration = new java.util.concurrent.atomic.AtomicInteger();
+    private boolean directTouchEnabled;
+    private boolean requireFreshTouch;
+    private boolean directTouchFailureShown;
+    private final DirectTouchState directTouch = new DirectTouchState(new DirectTouchState.Sink() {
+        public boolean send(int id, int action, int x, int y) {
+            return sessionViewListener != null && sessionViewListener.onSessionViewDirectTouch(id, action, x, y);
+        }
+        public void cancel() {
+            if (sessionViewListener != null) sessionViewListener.onSessionViewCancelDirectTouch();
+        }
+    });
+    private int dragX, dragY;
+	private final TouchGestureState touchGesture = new TouchGestureState();
+    private ScaleGestureDetector multiScaleDetector;
+    private float navigationStartX, navigationStartY, navigationLastX, navigationLastY;
+    private boolean navigationPanning, multiPanStarted;
+    private int scrollRemoteX, scrollRemoteY;
+	private boolean directScrollStarted;
+    private boolean swipeScrollEnabled = true;
+	private boolean directLongPress;
+	private float directLastX, directLastY;
+    private boolean directHorizontal;
+    private final TouchScrollAccumulator directScroll = new TouchScrollAccumulator();
 	private SessionState currentSession;
 
 	// Pixels of touchpad travel per wheel notch, and leftover between events.
@@ -78,7 +119,7 @@ public class SessionView extends View
 	private int cursorHotY = 0;
 
 	// private static final String TAG = "FreeRDP.SessionView";
-	private DoubleGestureDetector doubleGestureDetector;
+
 	public SessionView(Context context)
 	{
 		super(context);
@@ -103,15 +144,17 @@ public class SessionView extends View
 		setFocusable(true);
 		setFocusableInTouchMode(true);
 
-		invalidRegions = new Stack<>();
 		gestureDetector = new GestureDetector(context, new SessionGestureListener(), null, true);
+		gestureDetector.setLongPressTimeout(Math.max(0, ViewConfiguration.getLongPressTimeout() - ViewConfiguration.getTapTimeout()));
+		longPressRing = new LongPressRing(this);
 		ViewConfiguration vc = ViewConfiguration.get(context);
+        int tapDragSlop = vc.getScaledTouchSlop();
+        tapDragSlopSquared = tapDragSlop * tapDragSlop;
 		notchPxX =
 		    Math.max(1.0f, ViewConfigurationCompat.getScaledHorizontalScrollFactor(vc, context));
 		notchPxY =
 		    Math.max(1.0f, ViewConfigurationCompat.getScaledVerticalScrollFactor(vc, context));
-		doubleGestureDetector =
-		    new DoubleGestureDetector(context, null, new SessionDoubleGestureListener());
+
 
 		scaleFactor = 1.0f;
 		scaleMatrix = new Matrix();
@@ -139,31 +182,52 @@ public class SessionView extends View
 
 	public void setScaleGestureDetector(ScaleGestureDetector scaleGestureDetector)
 	{
-		doubleGestureDetector.setScaleGestureDetector(scaleGestureDetector);
+        multiScaleDetector = scaleGestureDetector;
+        multiScaleDetector.setQuickScaleEnabled(false);
+        multiScaleDetector.setStylusScaleEnabled(false);
 	}
 
 	public void setSessionViewListener(SessionViewListener sessionViewListener)
 	{
+		if (this.sessionViewListener != null && this.sessionViewListener != sessionViewListener)
+            cancelTouchGestures();
 		this.sessionViewListener = sessionViewListener;
 	}
 
-	public void addInvalidRegion(Rect invalidRegion)
-	{
-		// correctly transform invalid region depending on current scaling
-		invalidRegionF.set(invalidRegion);
-		scaleMatrix.mapRect(invalidRegionF);
-		invalidRegionF.roundOut(invalidRegion);
+    public boolean addInvalidRegion(Rect region, long copyNanos)
+    {
+        // Keep desktop pixels here. Apply the current matrix only on the UI thread,
+        // so a zoom/rotation between enqueue and draw does not use a stale transform.
+        return invalidRegions.add(region.left, region.top, region.right, region.bottom, copyNanos);
+    }
 
-		invalidRegions.add(invalidRegion);
-	}
-
-	public void invalidateRegion()
-	{
-		invalidate(invalidRegions.pop());
-	}
+    public void invalidateRegion()
+    {
+        long[] batch = invalidRegions.drain();
+        if (batch == null) return;
+        invalidRegionF.set(batch[0], batch[1], batch[2], batch[3]);
+        scaleMatrix.mapRect(invalidRegionF);
+        Rect dirty = new Rect();
+        invalidRegionF.roundOut(dirty);
+        invalidate(dirty);
+        diagnosticUpdates += batch[4]; diagnosticBatches++;
+        diagnosticMaxWaitNanos = Math.max(diagnosticMaxWaitNanos, batch[5]);
+        diagnosticCopyNanos += batch[6];
+        long now = System.nanoTime();
+        if (now - diagnosticLastNanos >= 5_000_000_000L) {
+            // Only aggregate timings/counts, never server identity or desktop content.
+            Log.i("AH.Performance", "updates=" + diagnosticUpdates + " batches=" + diagnosticBatches
+                  + " maxUiWaitMs=" + diagnosticMaxWaitNanos / 1_000_000
+                  + " copyTotalMs=" + diagnosticCopyNanos / 1_000_000
+                  + " draws=" + diagnosticDrawCount + " drawTotalMs=" + diagnosticDrawNanos / 1_000_000);
+            diagnosticLastNanos=now; diagnosticUpdates=diagnosticBatches=diagnosticMaxWaitNanos=diagnosticCopyNanos=0;
+            diagnosticDrawCount=diagnosticDrawNanos=0;
+        }
+    }
 
 	public void onSurfaceChange(SessionState session)
 	{
+        cancelTouchGestures();
 		surface = session.getSurface();
 		Bitmap bitmap = surface.getBitmap();
 		width = bitmap.getWidth();
@@ -175,7 +239,13 @@ public class SessionView extends View
 
 		requestLayout();
 		currentSession = session;
+		applyViewportZoom();
+		// A new bitmap can have identical dimensions/scale. Layout alone does not
+		// invalidate the hardware display list containing the previous bitmap.
+		postInvalidateOnAnimation();
 	}
+
+	public float getUserZoom() { return userScaleFactor; }
 
 	public float getZoom()
 	{
@@ -202,7 +272,33 @@ public class SessionView extends View
 
 	public void setZoom(float factor)
 	{
-		scaleFactor = factor;
+		userScaleFactor = factor;
+		applyViewportZoom();
+	}
+
+	// Fit every measured viewport (rotation, fixed resolution and keyboards), including
+	// servers that refuse/restrict dynamic resizing. Preserve preferred zoom on dismissal.
+	public void setViewport(int viewportWidth, int viewportHeight, boolean keyboardVisible)
+	{
+		boolean viewportChanged = imeViewportWidth != viewportWidth ||
+		    imeViewportHeight != viewportHeight || keyboardViewport != keyboardVisible;
+		keyboardViewport = keyboardVisible;
+		imeViewportWidth = viewportWidth;
+		imeViewportHeight = viewportHeight;
+		applyViewportZoom();
+		if (viewportChanged) {
+            cancelTouchGestures();
+			postInvalidateOnAnimation();
+        }
+	}
+
+	private void applyViewportZoom()
+	{
+		float next = ViewportScale.effective(width, height, imeViewportWidth, imeViewportHeight,
+		                                     userScaleFactor, keyboardViewport);
+		if (Math.abs(scaleFactor - next) < SCALE_FACTOR_DELTA)
+			return;
+		scaleFactor = next;
 		scaleMatrix.setScale(scaleFactor, scaleFactor);
 		invScaleMatrix.setScale(1.0f / scaleFactor, 1.0f / scaleFactor);
 
@@ -213,41 +309,43 @@ public class SessionView extends View
 			zoomChangedListener.onZoomChanged(scaleFactor);
 
 		requestLayout();
+		// The canvas matrix changed even if integer-rounded view bounds did not.
+		postInvalidateOnAnimation();
 	}
 
 	public boolean isAtMaxZoom()
 	{
-		return (scaleFactor > (MAX_SCALE_FACTOR - SCALE_FACTOR_DELTA));
+		return (userScaleFactor > (MAX_SCALE_FACTOR - SCALE_FACTOR_DELTA));
 	}
 
 	public boolean isAtMinZoom()
 	{
-		return (scaleFactor < (MIN_SCALE_FACTOR + SCALE_FACTOR_DELTA));
+		return (userScaleFactor < (MIN_SCALE_FACTOR + SCALE_FACTOR_DELTA));
 	}
 
 	public boolean zoomIn(float factor)
 	{
 		boolean res = true;
-		scaleFactor += factor;
-		if (scaleFactor > (MAX_SCALE_FACTOR - SCALE_FACTOR_DELTA))
+		userScaleFactor += factor;
+		if (userScaleFactor > (MAX_SCALE_FACTOR - SCALE_FACTOR_DELTA))
 		{
-			scaleFactor = MAX_SCALE_FACTOR;
+			userScaleFactor = MAX_SCALE_FACTOR;
 			res = false;
 		}
-		setZoom(scaleFactor);
+		setZoom(userScaleFactor);
 		return res;
 	}
 
 	public boolean zoomOut(float factor)
 	{
 		boolean res = true;
-		scaleFactor -= factor;
-		if (scaleFactor < (MIN_SCALE_FACTOR + SCALE_FACTOR_DELTA))
+		userScaleFactor -= factor;
+		if (userScaleFactor < (MIN_SCALE_FACTOR + SCALE_FACTOR_DELTA))
 		{
-			scaleFactor = MIN_SCALE_FACTOR;
+			userScaleFactor = MIN_SCALE_FACTOR;
 			res = false;
 		}
-		setZoom(scaleFactor);
+		setZoom(userScaleFactor);
 		return res;
 	}
 
@@ -277,16 +375,22 @@ public class SessionView extends View
 
 	@Override public void onDraw(@NonNull Canvas canvas)
 	{
+		long drawStarted = System.nanoTime();
 		super.onDraw(canvas);
 
 		canvas.save();
 		canvas.concat(scaleMatrix);
 		canvas.drawColor(Color.BLACK);
-		if (!railMode && surface != null)
+		BitmapDrawable drawnSurface = surface;
+		if (!railMode && drawnSurface != null)
 		{
-			surface.draw(canvas);
+			drawnSurface.draw(canvas);
+            if (currentSession != null)
+                com.freerdp.freerdpcore.utils.ResizeDiagnostics.draw(currentSession.getInstance(),
+                    drawnSurface.getBitmap());
 		}
 		canvas.restore();
+        diagnosticDrawNanos += System.nanoTime() - drawStarted; diagnosticDrawCount++;
 	}
 
 	// perform mapping on the touch event's coordinates according to the current scaling
@@ -299,16 +403,159 @@ public class SessionView extends View
 		return mappedEvent;
 	}
 
-	// perform mapping on the double touch event's coordinates according to the current scaling
-	private MotionEvent mapDoubleTouchEvent(MotionEvent event)
-	{
-		MotionEvent mappedEvent = MotionEvent.obtain(event);
-		float[] coordinates = { (mappedEvent.getX(0) + mappedEvent.getX(1)) / 2,
-			                    (mappedEvent.getY(0) + mappedEvent.getY(1)) / 2 };
-		invScaleMatrix.mapPoints(coordinates);
-		mappedEvent.setLocation(coordinates[0], coordinates[1]);
-		return mappedEvent;
-	}
+    public boolean isSwipeScrollEnabled() { return swipeScrollEnabled; }
+    public void setSwipeScrollEnabled(boolean enabled) {
+        if (swipeScrollEnabled == enabled) return;
+        cancelTouchGestures(); // Never reinterpret a finger held while the lock changes.
+        swipeScrollEnabled = enabled;
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        imeDetaching = true; // mAttachInfo can remain valid during this callback.
+        resetImeContext();
+        cancelTouchGestures();
+        super.onDetachedFromWindow();
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        imeDetaching = false;
+        post(this::restartImeIfNeeded);
+    }
+
+    @Override public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        if (!isVisible && gestureDetector != null) cancelTouchGestures();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (imeGeneration == null) return;
+        if (!hasFocus) {
+            resetImeContext();
+            if (gestureDetector != null) cancelTouchGestures();
+        } else {
+            // Android may keep the same served View across a focusable popup.
+            // Rebind after focus dispatch, never send the abandoned candidate.
+            post(this::restartImeIfNeeded);
+        }
+    }
+
+    @Override protected void onFocusChanged(boolean gainFocus, int direction, Rect previous) {
+        super.onFocusChanged(gainFocus, direction, previous);
+        if (imeGeneration == null) return; // View construction can dispatch focus.
+        if (!gainFocus) resetImeContext();
+        else post(this::restartImeIfNeeded);
+    }
+
+    private void releaseTapDrag() {
+        if (tapDragging) {
+            tapDragging = false;
+            if (sessionViewListener != null) sessionViewListener.onSessionViewLeftTouch(dragX, dragY, false);
+        }
+    }
+
+    public boolean isDirectTouchEnabled() { return directTouchEnabled; }
+
+    public void setDirectTouchEnabled(boolean enabled) {
+        if (directTouchEnabled == enabled) return;
+        cancelTouchGestures();
+        directTouchEnabled = enabled;
+        directTouchFailureShown = false;
+    }
+
+    private boolean sendDirectContact(MotionEvent event, int index, int action, int history) {
+        if (width <= 0 || height <= 0 || invScaleMatrix == null) return false;
+        float[] xy = history < 0 ? new float[] { event.getX(index), event.getY(index) } :
+            new float[] { event.getHistoricalX(index, history), event.getHistoricalY(index, history) };
+        invScaleMatrix.mapPoints(xy);
+        if (!Float.isFinite(xy[0]) || !Float.isFinite(xy[1])) return false;
+        int x = Math.max(0, Math.min(width - 1, Math.round(xy[0])));
+        int y = Math.max(0, Math.min(height - 1, Math.round(xy[1])));
+        return directTouch.send(event.getPointerId(index), action, x, y);
+    }
+
+    private boolean routeDirectTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        boolean ok = true;
+        if (action == MotionEvent.ACTION_DOWN) {
+            directTouch.start();
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+            if (sessionViewListener != null) sessionViewListener.onSessionViewBeginTouch();
+            ok = sendDirectContact(event, 0, DirectTouchState.DOWN, -1);
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            ok = sendDirectContact(event, event.getActionIndex(), DirectTouchState.DOWN, -1);
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            // Preserve recent glide samples without replaying arbitrarily stale batches.
+            int first = Math.max(0, event.getHistorySize() - 8);
+            for (int h = first; ok && h < event.getHistorySize(); h++)
+                for (int i = 0; ok && i < event.getPointerCount(); i++)
+                    ok = sendDirectContact(event, i, DirectTouchState.MOVE, h);
+            for (int i = 0; ok && i < event.getPointerCount(); i++)
+                ok = sendDirectContact(event, i, DirectTouchState.MOVE, -1);
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+            ok = sendDirectContact(event, event.getActionIndex(), DirectTouchState.UP, -1);
+        }
+        if (!ok || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
+            directTouch.cancel();
+            requireFreshTouch = true;
+            if (sessionViewListener != null) sessionViewListener.onSessionViewEndTouch();
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+        }
+        if (!ok && !directTouchFailureShown) {
+            directTouchFailureShown = true;
+            android.widget.Toast.makeText(getContext(), R.string.ah_direct_touch_lost,
+                android.widget.Toast.LENGTH_LONG).show();
+        }
+        return true; // Never fall through to mouse/scroll/pinch for this gesture.
+    }
+
+    public void cancelTouchGestures() {
+        longPressRing.clear();
+        directTouch.cancel();
+        requireFreshTouch = true;
+        releaseTapDrag();
+        long now = android.os.SystemClock.uptimeMillis();
+        MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0, 0, 0);
+        gestureDetector.onTouchEvent(cancel);
+        if (multiScaleDetector != null) multiScaleDetector.onTouchEvent(cancel);
+        cancel.recycle();
+        touchGesture.cancel();
+        directScroll.reset();
+        directScrollStarted = directLongPress = navigationPanning = false;
+        if (sessionViewListener != null) sessionViewListener.onSessionViewEndTouch();
+        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+    }
+
+    private void onMultiTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        // Screen-space centroid does not shift when the zoomed child is scrolled.
+        if (event.getPointerCount() != 2 || action == MotionEvent.ACTION_POINTER_UP) {
+            navigationPanning = multiPanStarted = false;
+            return;
+        }
+        float x = (event.getRawX(0) + event.getRawX(1)) * 0.5f;
+        float y = (event.getRawY(0) + event.getRawY(1)) * 0.5f;
+        if (action == MotionEvent.ACTION_POINTER_DOWN || !navigationPanning) {
+            navigationStartX = navigationLastX = x;
+            navigationStartY = navigationLastY = y;
+            navigationPanning = true;
+            multiPanStarted = false;
+            return;
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+            float dx = navigationStartX - x, dy = navigationStartY - y;
+            if (multiPanStarted || dx * dx + dy * dy > slop * slop) {
+                multiPanStarted = true;
+                int panX = Math.round(navigationLastX - x);
+                int panY = Math.round(navigationLastY - y);
+                sessionViewListener.onSessionViewPan(panX, panY);
+                navigationLastX -= panX;
+                navigationLastY -= panY;
+            }
+        }
+    }
 
 	@Override public boolean onTouchEvent(MotionEvent event)
 	{
@@ -337,10 +584,62 @@ public class SessionView extends View
 			return true;
 		}
 
-		boolean res = gestureDetector.onTouchEvent(event);
-		res |= doubleGestureDetector.onTouchEvent(event);
-		return res;
-	}
+        int action = event.getActionMasked();
+        if (action != MotionEvent.ACTION_MOVE) longPressRing.clear();
+        if (action == MotionEvent.ACTION_DOWN) {
+            resetImeContext();
+            requireFreshTouch = false;
+        }
+        if (requireFreshTouch) return true;
+        if (directTouchEnabled) return routeDirectTouch(event);
+        if (action == MotionEvent.ACTION_DOWN) {
+            touchGesture.down();
+            directScrollStarted = directLongPress = false;
+            directScroll.reset();
+            directLastX = event.getX(); directLastY = event.getY();
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            releaseTapDrag();
+            touchGesture.additionalPointer(event.getPointerCount());
+            // A second finger takes ownership: cancel remote tap/hold/scroll until all lift.
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            gestureDetector.onTouchEvent(cancel);
+            cancel.recycle();
+        }
+        if (touchGesture.canMulti()) {
+            // Feed DOWN and pointer transitions too, so scale recognition has a clean stream.
+            if (multiScaleDetector != null) multiScaleDetector.onTouchEvent(event);
+            onMultiTouch(event);
+        } else if (event.getPointerCount() > 2 && multiScaleDetector != null) {
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            multiScaleDetector.onTouchEvent(cancel);
+            cancel.recycle();
+            navigationPanning = false;
+        }
+        if (touchGesture.canTouch()) gestureDetector.onTouchEvent(event);
+        // Read the detector's decision after the event; do not create another click timer.
+        if (action == MotionEvent.ACTION_DOWN && event.getButtonState() == 0 &&
+            sessionViewListener != null && sessionViewListener.onSessionViewCanRightClick()) {
+            longPressRing.start(event.getX(), event.getY(), event.getDownTime(),
+                                gestureDetector.getPendingLongPressDeadline());
+        } else if (action == MotionEvent.ACTION_MOVE && longPressRing.isPending() &&
+                   (directScrollStarted || gestureDetector.getPendingLongPressDeadline() == 0)) {
+            longPressRing.clear();
+        }
+        if (action == MotionEvent.ACTION_CANCEL) {
+            cancelTouchGestures();
+        } else if (action == MotionEvent.ACTION_UP) {
+            // Keep the tap detector's double-click window, but end this routing sequence.
+            touchGesture.cancel();
+            directScroll.reset();
+            directLongPress = navigationPanning = false;
+            sessionViewListener.onSessionViewEndTouch();
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+        }
+        return true;
+    }
 
 	// Handle physical touchpad two-finger scroll gesture.
 	private void handleTouchpadScroll(MotionEvent event)
@@ -435,6 +734,10 @@ public class SessionView extends View
 
 	public interface SessionViewListener
 	{
+        boolean onSessionViewImeEdit(int backspaces, String append);
+        boolean onSessionViewImeKey(android.view.KeyEvent event);
+        boolean onSessionViewDirectTouch(int id, int action, int x, int y);
+        void onSessionViewCancelDirectTouch();
 		void onSessionViewBeginTouch();
 
 		void onSessionViewEndTouch();
@@ -445,6 +748,8 @@ public class SessionView extends View
 
 		void onSessionViewRightTouch(int x, int y, boolean down);
 
+		default boolean onSessionViewCanRightClick() { return false; }
+
 		void onSessionViewMove(int x, int y);
 
 		void onSessionViewMouseMove(int x, int y);
@@ -452,6 +757,8 @@ public class SessionView extends View
 		void onSessionViewScroll(boolean down);
 
 		void onSessionViewHScroll(boolean right);
+        void onSessionViewScrollAt(int x, int y, boolean horizontal, boolean positive);
+        void onSessionViewPan(int distanceX, int distanceY);
 	}
 
 	public void setRemoteCursor(int[] pixels, int width, int height, int hotX, int hotY)
@@ -489,7 +796,6 @@ public class SessionView extends View
 
 	private class SessionGestureListener extends GestureDetector.SimpleOnGestureListener
 	{
-		boolean longPressInProgress = false;
 
 		public boolean onDown(MotionEvent e)
 		{
@@ -502,47 +808,95 @@ public class SessionView extends View
 			return true;
 		}
 
-		public void onLongPress(MotionEvent e)
-		{
-			MotionEvent mappedEvent = mapTouchEvent(e);
-			sessionViewListener.onSessionViewBeginTouch();
-			sessionViewListener.onSessionViewLeftTouch((int)mappedEvent.getX(),
-			                                           (int)mappedEvent.getY(), true);
-			longPressInProgress = true;
-		}
+        public void onLongPress(MotionEvent e)
+        {
+            longPressRing.clear();
+            if (!touchGesture.canTouch() || directScrollStarted || tapDragging) return;
+            MotionEvent mapped = mapTouchEvent(e);
+            sessionViewListener.onSessionViewBeginTouch();
+            sessionViewListener.onSessionViewRightTouch((int)mapped.getX(), (int)mapped.getY(), true);
+            sessionViewListener.onSessionViewRightTouch((int)mapped.getX(), (int)mapped.getY(), false);
+            mapped.recycle();
+            directLongPress = true;
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        }
 
-		public void onLongPressUp(MotionEvent e)
-		{
-			MotionEvent mappedEvent = mapTouchEvent(e);
-			sessionViewListener.onSessionViewLeftTouch((int)mappedEvent.getX(),
-			                                           (int)mappedEvent.getY(), false);
-			longPressInProgress = false;
-			sessionViewListener.onSessionViewEndTouch();
-		}
+        public void onLongPressUp(MotionEvent e)
+        {
+            directLongPress = false;
+            sessionViewListener.onSessionViewEndTouch();
+        }
 
-		public boolean onScroll(MotionEvent e1, MotionEvent e2, float distanceX, float distanceY)
-		{
-			if (longPressInProgress)
-			{
-				MotionEvent mappedEvent = mapTouchEvent(e2);
-				sessionViewListener.onSessionViewMove((int)mappedEvent.getX(),
-				                                      (int)mappedEvent.getY());
-				return true;
-			}
+        public boolean onScroll(MotionEvent e1, MotionEvent e2, float distanceX, float distanceY)
+        {
+            if (!touchGesture.canTouch() || directLongPress) return true;
+            if (!directScrollStarted) {
+                float dx = e2.getX() - e1.getX(), dy = e2.getY() - e1.getY();
+                int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                if (dx * dx + dy * dy <= slop * slop) return true;
+                directScrollStarted = true;
+                directHorizontal = Math.abs(dx) > Math.abs(dy);
+                // Hover the starting point first, so Windows scrolls the intended control.
+                int[] target = ScrollTarget.map(e1.getX(), e1.getY(), scaleFactor, width, height);
+                if (target == null) { directScrollStarted = false; return true; }
+                scrollRemoteX = target[0]; scrollRemoteY = target[1];
+            }
+            if (!swipeScrollEnabled) return true;
+            float travel = directHorizontal ? e2.getX() - directLastX : e2.getY() - directLastY;
+            directLastY = e2.getY(); directLastX = e2.getX();
+            int notches = directScroll.add(travel, 64f * getResources().getDisplayMetrics().density);
+            for (int i = 0; i < Math.abs(notches); i++) {
+                // Same direction convention and user inversion setting as the existing two-finger gesture.
+                sessionViewListener.onSessionViewScrollAt(scrollRemoteX, scrollRemoteY,
+                    directHorizontal, notches > 0);
+            }
+            return true;
+        }
 
-			return false;
-		}
+        public boolean onDoubleTap(MotionEvent e) { return true; }
 
-		public boolean onDoubleTap(MotionEvent e)
-		{
-			// send 2nd click for double click
-			MotionEvent mappedEvent = mapTouchEvent(e);
-			sessionViewListener.onSessionViewLeftTouch((int)mappedEvent.getX(),
-			                                           (int)mappedEvent.getY(), true);
-			sessionViewListener.onSessionViewLeftTouch((int)mappedEvent.getX(),
-			                                           (int)mappedEvent.getY(), false);
-			return true;
-		}
+        public boolean onDoubleTapEvent(MotionEvent e) {
+            if (!touchGesture.canTouch()) return true;
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    // Windows tests double clicks in desktop pixels, not Android's tap region.
+                    // Use exactly the point sent for the first click, even when zoom magnifies jitter.
+                    dragX = firstTapRemoteX;
+                    dragY = firstTapRemoteY;
+                    tapDragStartX = e.getX();
+                    tapDragStartY = e.getY();
+                    tapDragMoved = false;
+                    sessionViewListener.onSessionViewBeginTouch();
+                    tapDragging = true;
+                    sessionViewListener.onSessionViewLeftTouch(dragX, dragY, true);
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (tapDragging) {
+                        float dx = e.getX() - tapDragStartX, dy = e.getY() - tapDragStartY;
+                        if (!tapDragMoved && dx * dx + dy * dy <= tapDragSlopSquared) break;
+                        tapDragMoved = true;
+                        MotionEvent mapped = mapTouchEvent(e);
+                        dragX = (int)mapped.getX();
+                        dragY = (int)mapped.getY();
+                        mapped.recycle();
+                        sessionViewListener.onSessionViewMouseMove(dragX, dragY);
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    if (tapDragging && tapDragMoved) {
+                        MotionEvent mapped = mapTouchEvent(e);
+                        dragX = (int)mapped.getX();
+                        dragY = (int)mapped.getY();
+                        mapped.recycle();
+                    }
+                    releaseTapDrag();
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    releaseTapDrag();
+                    break;
+            }
+            return true;
+        }
 
 		public boolean onSingleTapUp(MotionEvent e)
 		{
@@ -551,78 +905,74 @@ public class SessionView extends View
 			if (e.getButtonState() != 0)
 				return false;
 
-			// Finger touch -> left click
+			if (!touchGesture.canTouch() || directScrollStarted || directLongPress) return false;
+
+			// Finger touch -> left click. Keep the emitted point for a possible second tap.
 			MotionEvent mappedEvent = mapTouchEvent(e);
+            firstTapRemoteX = (int)mappedEvent.getX();
+            firstTapRemoteY = (int)mappedEvent.getY();
+            mappedEvent.recycle();
 			sessionViewListener.onSessionViewBeginTouch();
-			sessionViewListener.onSessionViewLeftTouch((int)mappedEvent.getX(),
-			                                           (int)mappedEvent.getY(), true);
-			sessionViewListener.onSessionViewLeftTouch((int)mappedEvent.getX(),
-			                                           (int)mappedEvent.getY(), false);
+			sessionViewListener.onSessionViewLeftTouch(firstTapRemoteX, firstTapRemoteY, true);
+			sessionViewListener.onSessionViewLeftTouch(firstTapRemoteX, firstTapRemoteY, false);
 			sessionViewListener.onSessionViewEndTouch();
 			return true;
 		}
 	}
 
-	private class SessionDoubleGestureListener
-	    implements DoubleGestureDetector.OnDoubleGestureListener
-	{
-		private MotionEvent prevEvent = null;
+    public void finishImeContext() {
+        if (imeConnection != null) {
+            imeConnection.finishComposingText();
+            drainImeContext();
+        }
+    }
 
-		public boolean onDoubleTouchDown(MotionEvent e)
-		{
-			sessionViewListener.onSessionViewBeginTouch();
-			prevEvent = MotionEvent.obtain(e);
-			return true;
-		}
+    public void drainImeContext() {
+        if (imeConnection != null) imeConnection.drainCommittedText();
+    }
 
-		public boolean onDoubleTouchUp(MotionEvent e)
-		{
-			if (prevEvent != null)
-			{
-				prevEvent.recycle();
-				prevEvent = null;
-			}
-			sessionViewListener.onSessionViewEndTouch();
-			return true;
-		}
+    public void resetImeContext() {
+        final int invalidation = imeGeneration.incrementAndGet(); // Reject old edits immediately.
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            post(() -> { if (imeGeneration.get() == invalidation) retireImeConnection(); });
+            return;
+        }
+        retireImeConnection();
+    }
+    private void retireImeConnection() {
+        if (imeConnection != null) {
+            imeConnection.closeConnection();
+            imeConnection = null;
+        }
+        imeRestartPending = true;
+        restartImeIfNeeded();
+    }
 
-		public boolean onDoubleTouchScroll(MotionEvent e1, MotionEvent e2)
-		{
-			// calc if user scrolled up or down (or if any scrolling happened at all)
-			float deltaY = e2.getY() - prevEvent.getY();
-			if (deltaY > TOUCH_SCROLL_DELTA)
-			{
-				sessionViewListener.onSessionViewScroll(true);
-				prevEvent.recycle();
-				prevEvent = MotionEvent.obtain(e2);
-			}
-			else if (deltaY < -TOUCH_SCROLL_DELTA)
-			{
-				sessionViewListener.onSessionViewScroll(false);
-				prevEvent.recycle();
-				prevEvent = MotionEvent.obtain(e2);
-			}
-			return true;
-		}
+    private void restartImeIfNeeded() {
+        if (!imeRestartPending || imeDetaching || !isAttachedToWindow() || !hasFocus() || !hasWindowFocus()) return;
+        android.view.inputmethod.InputMethodManager imm = (android.view.inputmethod.InputMethodManager)
+            getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imeRestartPending = false;
+            imm.restartInput(this);
+        }
+    }
 
-		public boolean onDoubleTouchSingleTap(MotionEvent e)
-		{
-			// send single click
-			MotionEvent mappedEvent = mapDoubleTouchEvent(e);
-			sessionViewListener.onSessionViewRightTouch((int)mappedEvent.getX(),
-			                                            (int)mappedEvent.getY(), true);
-			sessionViewListener.onSessionViewRightTouch((int)mappedEvent.getX(),
-			                                            (int)mappedEvent.getY(), false);
-			return true;
-		}
-	}
+    @Override public boolean onCheckIsTextEditor() { return true; }
 
-	@Override public InputConnection onCreateInputConnection(EditorInfo outAttrs)
-	{
-		outAttrs.actionLabel = null;
-		outAttrs.inputType = InputType.TYPE_NULL;
-		outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI |
-		                      EditorInfo.IME_FLAG_NO_FULLSCREEN;
-		return new BaseInputConnection(this, false);
-	}
+    @Override public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+        if (imeConnection != null) imeConnection.closeConnection();
+        RemoteInputConnection.configureEditor(outAttrs);
+        imeRestartPending = false;
+        final int generation = imeGeneration.incrementAndGet();
+        imeConnection = new RemoteInputConnection(this, new RemoteInputConnection.Sink() {
+            public boolean edit(int backspaces, String append) {
+                return generation == imeGeneration.get() && hasWindowFocus() && sessionViewListener != null && sessionViewListener.onSessionViewImeEdit(backspaces, append);
+            }
+            public boolean key(android.view.KeyEvent event) {
+                return generation == imeGeneration.get() && hasWindowFocus() && sessionViewListener != null && sessionViewListener.onSessionViewImeKey(event);
+            }
+        });
+        return imeConnection;
+    }
 }

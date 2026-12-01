@@ -13,8 +13,40 @@
     android:layout_height="match_parent"
     android:fitsSystemWindows="true">
 
+    <LinearLayout
+        android:id="@+id/tailnetReminder"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="12dp"
+        android:layout_marginTop="6dp"
+        android:layout_marginBottom="2dp"
+        android:background="@drawable/ah_bookmark_frame"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tailnetText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:accessibilityLiveRegion="polite"
+            android:paddingVertical="8dp"
+            android:textAppearance="?android:attr/textAppearanceSmall" />
+
+        <androidx.appcompat.widget.AppCompatImageButton
+            android:id="@+id/tailnetDismiss"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/ah_tailnet_dismiss"
+            android:src="@drawable/ic_close" />
+    </LinearLayout>
+
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recyclerViewBookmarks"
+        android:layout_below="@id/tailnetReminder"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 

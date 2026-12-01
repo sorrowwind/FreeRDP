@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="kbd_nav_insert">Вставка</string>
+    <string name="kbd_nav_home">В начало</string>
+    <string name="kbd_nav_pgup">Страница вверх</string>
+    <string name="kbd_nav_delete">Удалить</string>
+    <string name="kbd_nav_end">В конец</string>
+    <string name="kbd_nav_pgdn">Страница вниз</string>
+    <string name="kbd_nav_up">Стрелка вверх</string>
+    <string name="kbd_nav_left">Стрелка влево</string>
+    <string name="kbd_nav_down">Стрелка вниз</string>
+    <string name="kbd_nav_right">Стрелка вправо</string>
+</resources>

@@ -72,30 +72,7 @@ public class HelpActivity extends AppCompatActivity
 
 	private void populate()
 	{
-		String filename;
-		if ((getResources().getConfiguration().screenLayout &
-		     Configuration.SCREENLAYOUT_SIZE_MASK) >= Configuration.SCREENLAYOUT_SIZE_LARGE)
-			filename = "gestures.html";
-		else
-			filename = "gestures_phone.html";
-
-		Locale def = Locale.getDefault();
-		String prefix = def.getLanguage().toLowerCase(def);
-		String dir = prefix + "_help_page/";
-		String file = dir + filename;
-
-		try
-		{
-			InputStream is = getAssets().open(file);
-			is.close();
-		}
-		catch (IOException e)
-		{
-			Log.d(TAG, "No localized asset " + file + ", falling back to default");
-			dir = "help_page/";
-			file = dir + filename;
-		}
-
-		mWebView.loadUrl("file:///android_asset/" + file);
-	}
+        String lang = "ru".equals(Locale.getDefault().getLanguage()) ? "ru" : "en";
+        mWebView.loadUrl("file:///android_asset/ah_controls_" + lang + ".html");
+    }
 }

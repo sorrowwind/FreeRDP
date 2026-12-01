@@ -1,0 +1,20 @@
+<resources>
+    <string name="tp_left_click">Левый щелчок</string>
+    <string name="tp_right_click">Правый щелчок</string>
+    <string name="tp_vertical_scroll">Вертикальная прокрутка: зажмите и тяните вверх или вниз</string>
+    <string name="tp_exit_mouse">Выйти из режима мыши</string>
+    <string name="tp_reset_view">Вернуть масштаб 100% и перейти в левый верхний угол</string>
+    <string name="tp_horizontal_scroll">Горизонтальная прокрутка: зажмите и тяните влево или вправо</string>
+    <string name="tp_left_short">Левый</string>
+    <string name="tp_right_short">Правый</string>
+    <string name="tp_vertical_short">Вертик.</string>
+    <string name="tp_middle_short">Средний</string>
+    <string name="tp_exit_short">Выход</string>
+    <string name="tp_reset_short">100%</string>
+    <string name="tp_horizontal_short">Гориз.</string>
+    <string name="tp_keyboard_short">Клав.</string>
+    <string name="tp_hide_commands">Закрыть команды мыши</string>
+    <string name="tp_show_commands">Открыть команды мыши</string>
+    <string name="tp_commands_expanded">Открыто</string>
+    <string name="tp_commands_collapsed">Закрыто</string>
+</resources>

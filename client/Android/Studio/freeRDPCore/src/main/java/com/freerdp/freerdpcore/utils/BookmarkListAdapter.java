@@ -76,13 +76,35 @@ public class BookmarkListAdapter extends RecyclerView.Adapter<BookmarkListAdapte
 		String refStr;
 
 		holder.binding.bookmarkText1.setText(bookmark.getLabel());
+        holder.binding.bookmarkStatus.setVisibility(View.GONE);
+        holder.binding.bookmarkLastConnection.setVisibility(View.GONE);
+        holder.itemView.setOnLongClickListener(null);
 
 		if (bookmark.getType() == BookmarkBase.TYPE_MANUAL)
 		{
 			holder.binding.bookmarkIcon1.setImageResource(R.drawable.ic_computer);
 			holder.binding.bookmarkIcon1.setVisibility(View.VISIBLE);
 			holder.binding.bookmarkText2.setVisibility(View.VISIBLE);
-			holder.binding.bookmarkText2.setText(bookmark.getHostname());
+			android.content.Context context = holder.itemView.getContext();
+            String endpoint = context.getString(R.string.ah_bookmark_endpoint,
+                bookmark.getHostname(), bookmark.getPort());
+            if (bookmark.getEnableGatewaySettings())
+                endpoint += context.getString(R.string.ah_bookmark_gateway);
+            holder.binding.bookmarkText2.setText(endpoint);
+            BookmarkConnectionHistory.State state = BookmarkConnectionHistory.state(bookmark);
+            holder.binding.bookmarkStatus.setVisibility(View.VISIBLE);
+            holder.binding.bookmarkStatus.setText(state == BookmarkConnectionHistory.State.CONNECTED
+                ? R.string.ah_bookmark_connected : state == BookmarkConnectionHistory.State.CONNECTING
+                ? R.string.ah_bookmark_connecting : R.string.ah_bookmark_no_session);
+            long last = BookmarkConnectionHistory.lastSuccess(context, bookmark);
+            holder.binding.bookmarkLastConnection.setVisibility(View.VISIBLE);
+            holder.binding.bookmarkLastConnection.setText(last <= 0
+                ? context.getString(R.string.ah_bookmark_no_history)
+                : context.getString(R.string.ah_bookmark_last,
+                    android.text.format.DateFormat.getDateFormat(context).format(new java.util.Date(last))
+                    + " " + android.text.format.DateFormat.getTimeFormat(context).format(new java.util.Date(last))));
+            holder.binding.bookmarkIcon2.setContentDescription(
+                context.getString(R.string.ah_bookmark_actions, bookmark.getLabel()));
 			refStr = ConnectionReference.getBookmarkReference(bookmark.getId());
 
 			if (actionsEnabled)
@@ -128,6 +150,8 @@ public class BookmarkListAdapter extends RecyclerView.Adapter<BookmarkListAdapte
 				holder.binding.bookmarkIcon1.setVisibility(View.VISIBLE);
 				holder.binding.bookmarkIcon2.setVisibility(View.VISIBLE);
 				holder.binding.bookmarkIcon2.setImageResource(R.drawable.ic_bookmark_add);
+                holder.binding.bookmarkIcon2.setContentDescription(holder.itemView.getContext()
+                    .getString(R.string.ah_bookmark_save, bookmark.getLabel()));
 				final String hostname = bookmark.getHostname();
 				holder.binding.bookmarkIcon2.setOnClickListener(v -> {
 					Bundle bundle = new Bundle();

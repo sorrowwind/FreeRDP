@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ah_direct_touch_off">Direct touch: off</string>
+    <string name="ah_direct_touch_on">Direct touch: on</string>
+    <string name="ah_direct_touch_enabled_hint">Direct touch is on. Windows handles finger gestures; local pinch and swipe scrolling are off. Tap the finger button again to return.</string>
+    <string name="ah_direct_touch_disabled_hint">Direct touch is off. Normal mouse and navigation gestures restored.</string>
+    <string name="ah_direct_touch_unavailable">This connection has not negotiated touch input (RDPEI). Normal controls remain active.</string>
+    <string name="ah_direct_touch_lost">Touch transmission stopped. This gesture was cancelled, not converted to mouse input. Turn off Direct touch to use normal controls.</string>
+</resources>

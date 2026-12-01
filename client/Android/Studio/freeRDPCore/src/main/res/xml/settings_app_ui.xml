@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<PreferenceScreen xmlns:tools="http://schemas.android.com/tools"
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:android="http://schemas.android.com/apk/res/android">
     <ListPreference
         android:defaultValue="auto"
@@ -44,4 +44,11 @@
         android:title="@string/settings_ui_physical_keyboard_device_layout"
         android:summaryOff="@string/settings_ui_physical_keyboard_device_layout_summary_off"
         android:summaryOn="@string/settings_ui_physical_keyboard_device_layout_summary_on" />
+    <ListPreference
+        android:defaultValue="bottom"
+        android:entries="@array/key_panel_edge_labels"
+        android:entryValues="@array/key_panel_edge_values"
+        android:key="@string/pref_key_key_panel_edge"
+        android:title="@string/pref_title_key_panel_edge"
+        app:useSimpleSummaryProvider="true" />
 </PreferenceScreen>

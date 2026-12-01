@@ -27,6 +27,7 @@
 #include <stdint.h>
 
 #include <winpr/crt.h>
+#include <winpr/interlocked.h>
 #include <winpr/cast.h>
 #include <winpr/synch.h>
 #include <winpr/thread.h>
@@ -74,6 +75,8 @@ typedef struct
 
 	RdpeiClientContext* context;
 
+	volatile LONG ahReady;
+	volatile LONG ahNegotiated;
 	UINT32 version;
 	UINT32 features; /* SC_READY_MULTIPEN_INJECTION_SUPPORTED */
 	UINT16 maxTouchContacts;
@@ -166,6 +169,8 @@ static UINT rdpei_add_frame(RdpeiClientContext* context)
 		return ERROR_INTERNAL_ERROR;
 
 	RDPEI_PLUGIN* rdpei = (RDPEI_PLUGIN*)context->handle;
+	if (!InterlockedCompareExchange(&rdpei->ahReady, 0, 0))
+		return CHANNEL_RC_OK;
 	frame.contacts = contacts;
 
 	for (UINT16 i = 0; i < rdpei->maxTouchContacts; i++)
@@ -820,6 +825,21 @@ static UINT rdpei_recv_suspend_touch_pdu(GENERIC_CHANNEL_CALLBACK* callback, wSt
 	if (!rdpei)
 		return ERROR_INTERNAL_ERROR;
 
+	EnterCriticalSection(&rdpei->lock);
+	InterlockedExchange(&rdpei->ahReady, 0);
+	/* Do not replay a partial gesture after suspension. Keep only releases,
+	 * which the sender flushes once the server resumes accepting input. */
+	for (UINT16 i = 0; i < rdpei->maxTouchContacts; i++)
+	{
+		RDPINPUT_CONTACT_POINT* contact = &rdpei->contactPoints[i];
+		if (contact->active || contact->dirty)
+		{
+			contact->data.contactFlags = RDPINPUT_CONTACT_FLAG_UP | RDPINPUT_CONTACT_FLAG_CANCELED;
+			contact->dirty = TRUE;
+		}
+	}
+	LeaveCriticalSection(&rdpei->lock);
+	IFCALL(context->ReadyChanged, context, FALSE);
 	IFCALLRET(context->SuspendTouch, error, context);
 
 	if (error)
@@ -848,6 +868,8 @@ static UINT rdpei_recv_resume_touch_pdu(GENERIC_CHANNEL_CALLBACK* callback, wStr
 	if (!context)
 		return ERROR_INTERNAL_ERROR;
 
+	InterlockedExchange(&rdpei->ahReady, InterlockedCompareExchange(&rdpei->ahNegotiated, 0, 0));
+	IFCALL(context->ReadyChanged, context, InterlockedCompareExchange(&rdpei->ahReady, 0, 0) != 0);
 	IFCALLRET(context->ResumeTouch, error, context);
 
 	if (error)
@@ -906,6 +928,9 @@ static UINT rdpei_recv_pdu(GENERIC_CHANNEL_CALLBACK* callback, wStream* s)
 				return error;
 			}
 
+			InterlockedExchange(&rdpei->ahNegotiated, 1);
+			InterlockedExchange(&rdpei->ahReady, 1);
+			IFCALL(rdpei->context->ReadyChanged, rdpei->context, TRUE);
 			break;
 
 		case EVENTID_SUSPEND_TOUCH:
@@ -957,6 +982,12 @@ static UINT rdpei_on_close(IWTSVirtualChannelCallback* pChannelCallback)
 	if (callback)
 	{
 		RDPEI_PLUGIN* rdpei = (RDPEI_PLUGIN*)callback->plugin;
+		if (rdpei)
+		{
+			InterlockedExchange(&rdpei->ahReady, 0);
+			InterlockedExchange(&rdpei->ahNegotiated, 0);
+			IFCALL(rdpei->context->ReadyChanged, rdpei->context, FALSE);
+		}
 		if (rdpei && rdpei->base.listener_callback)
 		{
 			/* Lock here to ensure that no frame is being sent with this callback. */
@@ -973,6 +1004,14 @@ static UINT rdpei_on_close(IWTSVirtualChannelCallback* pChannelCallback)
 /**
  * Channel Client Interface
  */
+
+static BOOL rdpei_is_ready(RdpeiClientContext* context)
+{
+	if (!context || !context->handle)
+		return FALSE;
+	RDPEI_PLUGIN* rdpei = (RDPEI_PLUGIN*)context->handle;
+	return InterlockedCompareExchange(&rdpei->ahReady, 0, 0) != 0;
+}
 
 static UINT32 rdpei_get_version(RdpeiClientContext* context)
 {
@@ -1531,6 +1570,7 @@ static UINT init_plugin_cb(GENERIC_DYNVC_PLUGIN* base, rdpContext* rcontext, rdp
 
 	context->clientFeaturesMask = UINT32_MAX;
 	context->handle = (void*)rdpei;
+	context->IsReady = rdpei_is_ready;
 	context->GetVersion = rdpei_get_version;
 	context->GetFeatures = rdpei_get_features;
 	context->AddContact = rdpei_add_contact;

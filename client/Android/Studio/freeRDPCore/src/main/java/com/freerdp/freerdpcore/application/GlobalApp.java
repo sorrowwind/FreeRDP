@@ -22,6 +22,7 @@ import android.os.Looper;
 import android.util.Log;
 
 import com.freerdp.freerdpcore.domain.BookmarkBase;
+import com.freerdp.freerdpcore.utils.BookmarkConnectionHistory;
 import com.freerdp.freerdpcore.presentation.ApplicationSettingsActivity;
 import com.freerdp.freerdpcore.presentation.PrintJobMonitor;
 import com.freerdp.freerdpcore.presentation.PrintNotificationHelper;
@@ -129,6 +130,7 @@ public class GlobalApp extends Application implements LibFreeRDP.EventListener
 	{
 		if (GlobalApp.sessionMap.containsKey(instance))
 		{
+			BookmarkConnectionHistory.end(instance);
 			GlobalApp.sessionMap.remove(instance);
 			LibFreeRDP.freeInstance(instance);
 		}
@@ -161,6 +163,10 @@ public class GlobalApp extends Application implements LibFreeRDP.EventListener
 	@Override public void OnPreConnect(long instance)
 	{
 		Log.v(TAG, "OnPreConnect");
+        SessionState session = getSession(instance);
+        if (session != null && session.getBookmark() != null
+            && session.getBookmark().getType() == BookmarkBase.TYPE_MANUAL)
+            BookmarkConnectionHistory.begin(instance, session.getBookmark());
 	}
 
 	// //////////////////////////////////////////////////////////////////////
@@ -168,23 +174,29 @@ public class GlobalApp extends Application implements LibFreeRDP.EventListener
 	public void OnConnectionSuccess(long instance)
 	{
 		Log.v(TAG, "OnConnectionSuccess");
+        BookmarkConnectionHistory.success(this, instance, System.currentTimeMillis());
 		dispatch(instance, SessionEventListener::onConnectionSuccess);
 	}
 
 	public void OnConnectionFailure(long instance)
 	{
 		Log.v(TAG, "OnConnectionFailure");
+        BookmarkConnectionHistory.end(instance);
+        mainHandler.post(() -> com.freerdp.freerdpcore.presentation.SessionKeepAliveService.unregister(this, instance));
 		dispatch(instance, SessionEventListener::onConnectionFailure);
 	}
 
 	public void OnDisconnecting(long instance)
 	{
 		Log.v(TAG, "OnDisconnecting");
+        BookmarkConnectionHistory.end(instance);
 	}
 
 	public void OnDisconnected(long instance)
 	{
 		Log.v(TAG, "OnDisconnected");
+        BookmarkConnectionHistory.end(instance);
+        mainHandler.post(() -> com.freerdp.freerdpcore.presentation.SessionKeepAliveService.unregister(this, instance));
 		dispatch(instance, SessionEventListener::onDisconnected);
 	}
 

@@ -32,4 +32,8 @@
         android:icon="@drawable/ic_menu_about"
         app:showAsAction="ifRoom"
         android:title="@string/menu_about" />
+    <item
+        android:id="@+id/resizeDiagnostics"
+        app:showAsAction="never"
+        android:title="@string/ah_resize_diagnostics_title" />
 </menu>

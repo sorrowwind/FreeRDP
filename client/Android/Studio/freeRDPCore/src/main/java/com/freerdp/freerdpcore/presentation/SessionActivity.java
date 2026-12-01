@@ -66,6 +66,9 @@ public class SessionActivity extends AppCompatActivity
 	private static final String TAG = "FreeRDP.SessionActivity";
 	static volatile SessionActivity activeSession;
 	private Bitmap bitmap;
+    private final Object bitmapWriteLock = new Object();
+    private androidx.appcompat.app.AlertDialog bottomPreviewDialog;
+    private androidx.appcompat.app.AlertDialog disconnectDialog;
 	private SessionState session;
 	private SessionView sessionView;
 	private TouchPointerView touchPointerView;
@@ -129,6 +132,51 @@ public class SessionActivity extends AppCompatActivity
 
 	private int screen_width;
 	private int screen_height;
+	private boolean imeViewportActive;
+	private boolean keyPanelReservesViewport;
+    private KeyboardPanelDock.Edge keyPanelEdge = KeyboardPanelDock.Edge.BOTTOM;
+	private boolean displayConnected = false;
+	private int lastMonitorWidth;
+	private int lastMonitorHeight;
+	private int monitorRetries;
+	private final Runnable updateMonitorLayout = this::applyMonitorLayout;
+
+	private void applyMonitorLayout()
+	{
+		if (!displayConnected || session == null || session.getBookmark() == null)
+			return;
+		BookmarkBase.ScreenSettings settings = session.getBookmark().getActiveScreenSettings();
+		if (!settings.isAutomatic() && !settings.isFitScreen())
+			return; // Never override a deliberately fixed desktop resolution.
+		if (screen_width < 200 || screen_height < 200 ||
+		    (screen_width == lastMonitorWidth && screen_height == lastMonitorHeight))
+			return;
+		if (LibFreeRDP.sendMonitorLayout(session.getInstance(), screen_width, screen_height))
+		{
+			lastMonitorWidth = screen_width;
+			lastMonitorHeight = screen_height;
+		}
+		else if (monitorRetries++ < 3)
+		{
+			// The display channel may become ready shortly after the session connects.
+			scheduleMonitorRetry();
+		}
+	}
+
+	private final Runnable retryMonitorLayout = this::applyMonitorLayout;
+
+	private void scheduleMonitorRetry()
+	{
+		uiHandler.postDelayed(retryMonitorLayout, 500);
+	}
+
+	private void scheduleMonitorLayout()
+	{
+		monitorRetries = 0;
+		uiHandler.removeCallbacks(retryMonitorLayout);
+		uiHandler.removeCallbacks(updateMonitorLayout);
+		uiHandler.postDelayed(updateMonitorLayout, 200);
+	}
 
 	private BookmarkBase pendingConnectBookmark = null;
 	private boolean connectCancelledByUser = false;
@@ -244,14 +292,29 @@ public class SessionActivity extends AppCompatActivity
 		activityRootView.setFitsSystemWindows(false);
 		ViewCompat.setOnApplyWindowInsetsListener(activityRootView,
 		                                          (v, insets) -> onWindowInsetsChanged(v, insets));
+        activityRootView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (keyPanelEdge.side() && right - left != oldRight - oldLeft)
+                ViewCompat.requestApplyInsets(v);
+        });
 		activityRootView.getViewTreeObserver().addOnGlobalLayoutListener(
 		    new OnGlobalLayoutListener() {
 			    @Override public void onGlobalLayout()
 			    {
+				    int previousWidth = screen_width;
+				    int previousHeight = screen_height;
 				    screen_width = scrollView.getWidth() - scrollView.getPaddingLeft() -
 				                   scrollView.getPaddingRight();
 				    screen_height = scrollView.getHeight() - scrollView.getPaddingTop() -
 				                    scrollView.getPaddingBottom();
+
+				    if (screen_width <= 0 || screen_height <= 0)
+					    return;
+				    if (inputManager != null)
+					    inputManager.setScreenSize(screen_width, screen_height);
+				    sessionView.setViewport(screen_width, screen_height,
+				        imeViewportActive || keyPanelReservesViewport);
+				    if (screen_width != previousWidth || screen_height != previousHeight)
+					    scheduleMonitorLayout();
 
 				    // start session
 				    if (!sessionRunning && getIntent() != null)
@@ -270,9 +333,44 @@ public class SessionActivity extends AppCompatActivity
 		floatingToolbar = new FloatingToolbar(this, new FloatingToolbar.Listener() {
 			@Override public void onToggleTouchPointer()
 			{
-				if (inputManager != null)
-					inputManager.toggleTouchPointer();
+				if (inputManager != null) {
+                    sessionView.cancelTouchGestures();
+                    inputManager.toggleTouchPointer();
+                    floatingToolbar.setDirectTouchEnabled(false);
+                }
 			}
+            @Override public void onMediaPanelOpened() {
+                sessionView.finishImeContext();
+                sessionView.resetImeContext();
+                sessionView.cancelTouchGestures();
+            }
+            @Override public void onMediaKey(int virtualKeyCode) {
+                if (inputManager != null) inputManager.onRemoteMediaKey(virtualKeyCode);
+            }
+            @Override public void onRequestDisconnect() {
+                showDisconnectConfirmation();
+            }
+            @Override public void onToggleDirectTouch() {
+                if (inputManager == null) return;
+                boolean enabled = !sessionView.isDirectTouchEnabled();
+                if (!inputManager.setDirectTouchEnabled(enabled)) {
+                    android.widget.Toast.makeText(SessionActivity.this, R.string.ah_direct_touch_unavailable,
+                        android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                floatingToolbar.setDirectTouchEnabled(enabled);
+                android.widget.Toast.makeText(SessionActivity.this,
+                    enabled ? R.string.ah_direct_touch_enabled_hint : R.string.ah_direct_touch_disabled_hint,
+                    android.widget.Toast.LENGTH_LONG).show();
+            }
+            @Override public void onToggleSwipeScroll() {
+                boolean enabled = !sessionView.isSwipeScrollEnabled();
+                sessionView.setSwipeScrollEnabled(enabled);
+                floatingToolbar.setSwipeScrollEnabled(enabled);
+                android.widget.Toast.makeText(SessionActivity.this,
+                    enabled ? R.string.ah_swipe_enabled_hint : R.string.ah_swipe_disabled_hint,
+                    android.widget.Toast.LENGTH_SHORT).show();
+            }
 			@Override public void onToggleKeyboard()
 			{
 				if (inputManager != null)
@@ -283,6 +381,7 @@ public class SessionActivity extends AppCompatActivity
 		ExtendedKeyboardView keyboard = findViewById(R.id.extended_keyboard);
 
 		scrollView = findViewById(R.id.sessionScrollView);
+        scrollView.setTouchPanningEnabled(false);
 		scrollView.setScrollViewListener(null);
 		railManager = new RailWindowManager(this, findViewById(R.id.railContainer), sessionView);
 		sessionViewModel = new ViewModelProvider(this).get(SessionViewModel.class);
@@ -326,6 +425,7 @@ public class SessionActivity extends AppCompatActivity
 		}
 	}
 
+
 	@Override protected void onStart()
 	{
 		super.onStart();
@@ -345,12 +445,21 @@ public class SessionActivity extends AppCompatActivity
 		super.onResume();
 		Log.v(TAG, "Session.onResume");
 		activeSession = this;
+        keyPanelEdge = ApplicationSettingsActivity.getKeyPanelEdge(this);
+        View rootView = findViewById(R.id.session_root_view);
+        if (rootView != null) ViewCompat.requestApplyInsets(rootView);
+        if (displayConnected && session != null)
+            SessionKeepAliveService.register(this, session.getInstance(), notificationComputerName(),
+                this::disconnectFromNotification);
 	}
 
 	@Override protected void onPause()
 	{
 		super.onPause();
 		Log.v(TAG, "Session.onPause");
+        dismissDisconnectConfirmation();
+        if (floatingToolbar != null) floatingToolbar.dismissMediaPanel();
+        sessionView.cancelTouchGestures();
 		if (activeSession == this)
 			activeSession = null;
 		// hide any visible keyboards
@@ -367,10 +476,16 @@ public class SessionActivity extends AppCompatActivity
 
 	@Override protected void onDestroy()
 	{
+        dismissDisconnectConfirmation();
+        if (bottomPreviewDialog != null) bottomPreviewDialog.dismiss();
+        if (session != null) SessionKeepAliveService.unregister(this, session.getInstance());
 		if (connectThread != null)
 		{
 			connectThread.interrupt();
 		}
+		displayConnected = false;
+		uiHandler.removeCallbacks(retryMonitorLayout);
+		uiHandler.removeCallbacks(updateMonitorLayout);
 		super.onDestroy();
 		Log.v(TAG, "Session.onDestroy");
 
@@ -396,19 +511,12 @@ public class SessionActivity extends AppCompatActivity
 	@Override public void onConfigurationChanged(Configuration newConfig)
 	{
 		super.onConfigurationChanged(newConfig);
+        sessionView.cancelTouchGestures();
 
 		hideSystemBars();
 
-		// screen_width/screen_height will be updated by the next onGlobalLayout callback;
-		if (session != null && session.getBookmark() != null &&
-		    session.getBookmark().getActiveScreenSettings().isFitScreen())
-		{
-			scrollView.post(() -> {
-				if (screen_width > 0 && screen_height > 0)
-					LibFreeRDP.sendMonitorLayout(session.getInstance(), screen_width,
-					                             screen_height);
-			});
-		}
+		// Resize from the measured viewport in onGlobalLayout, not stale pre-rotation values.
+		scrollView.requestLayout();
 	}
 
 	private WindowInsetsCompat onWindowInsetsChanged(View rootView, WindowInsetsCompat windowInsets)
@@ -421,13 +529,20 @@ public class SessionActivity extends AppCompatActivity
 		                    .getInsets(WindowInsetsCompat.Type.statusBars() |
 		                               WindowInsetsCompat.Type.displayCutout())
 		                    .top;
-		rootView.setPadding(0, hideStatusBar ? 0 : insetsTop, 0, 0);
+		// Reserve the IME on the always-visible root, not on a keyboard child that
+		// can be GONE. This also constrains the touch overlay to the visible desktop.
+		boolean imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime());
+		int imeBottom = KeyboardViewport.dockedBottom(
+		    windowInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom,
+		    windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()).bottom);
+		imeViewportActive = imeBottom > 0;
+		rootView.setPadding(0, hideStatusBar ? 0 : insetsTop, 0, imeBottom);
 		Insets navInsets = hideNavBar
 		                       ? Insets.NONE
 		                       : windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars());
 		if (floatingToolbar != null)
 			floatingToolbar.setInsets(navInsets.left, hideStatusBar ? 0 : insetsTop,
-			                          navInsets.right, navInsets.bottom);
+			                          navInsets.right, Math.max(navInsets.bottom, imeBottom));
 
 		int safeLeft = 0, safeTop = 0, safeRight = 0, safeBottom = 0;
 		if (fitSafeArea && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
@@ -456,41 +571,35 @@ public class SessionActivity extends AppCompatActivity
 			}
 		}
 
-		int imeBottom = windowInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
-
 		// the only reliable account of whether the IME is really on screen: it lets the input
 		// manager tell an external dismissal from a show request that has not animated in yet
 		if (inputManager != null)
-			inputManager.onImeVisibilityChanged(imeBottom > 0);
+			inputManager.onImeVisibilityChanged(imeVisible);
 
-		View extKeyboard = findViewById(R.id.extended_keyboard);
-		if (extKeyboard instanceof ExtendedKeyboardView)
-		{
-			// imeBottom already covers the nav bar, so don't pad for it twice
-			int kbdBottom = imeBottom > 0 ? 0 : navInsets.bottom;
-			((ExtendedKeyboardView)extKeyboard)
-			    .setInsets(Math.max(navInsets.left, safeLeft), Math.max(navInsets.right, safeRight),
-			               kbdBottom);
-		}
-
-		// the keyboard reserves the bottom inset through its own margin, so the scroll view
-		// above it must not pad for the nav bar again
-		boolean kbdVisible = extKeyboard != null && extKeyboard.getVisibility() == View.VISIBLE;
-		int scrollBottom = kbdVisible ? 0 : Math.max(safeBottom, navInsets.bottom);
-		scrollView.setPadding(Math.max(safeLeft, navInsets.left), safeTop,
-		                      Math.max(safeRight, navInsets.right), scrollBottom);
-
-		// insets are consumed here, so lift the extended keyboard above the IME
-		if (extKeyboard != null)
-		{
-			ViewGroup.MarginLayoutParams lp =
-			    (ViewGroup.MarginLayoutParams)extKeyboard.getLayoutParams();
-			if (lp.bottomMargin != imeBottom)
-			{
-				lp.bottomMargin = imeBottom;
-				extKeyboard.setLayoutParams(lp);
-			}
-		}
+        ExtendedKeyboardView extKeyboard = findViewById(R.id.extended_keyboard);
+        int left = Math.max(safeLeft, navInsets.left);
+        int right = Math.max(safeRight, navInsets.right);
+        int bottom = imeBottom > 0 ? 0 : Math.max(safeBottom, navInsets.bottom);
+        boolean visible = extKeyboard != null && extKeyboard.getVisibility() == View.VISIBLE;
+        keyPanelReservesViewport = KeyboardPanelDock.reserves(keyPanelEdge, visible,
+            visible && extKeyboard.isExpanded(), imeBottom);
+        if (extKeyboard != null) {
+            extKeyboard.setSideDocked(keyPanelEdge.side());
+            int sideWidth = KeyboardPanelDock.railWidth(rootView.getWidth() - left - right,
+                                                         getResources().getDisplayMetrics().density);
+            KeyboardPanelDock.positionPanel(extKeyboard, keyPanelEdge, sideWidth, left, safeTop,
+                                             right, bottom);
+            extKeyboard.setInsets(keyPanelEdge.side() ? 0 : left, keyPanelEdge.side() ? 0 : right,
+                keyPanelEdge == KeyboardPanelDock.Edge.BOTTOM ? bottom : 0);
+        }
+        KeyboardPanelDock.positionDesktop(scrollView, R.id.extended_keyboard, keyPanelEdge,
+                                          keyPanelReservesViewport);
+        // Do not count a safe edge twice when the dock already occupies that edge.
+        scrollView.setPadding(
+            keyPanelReservesViewport && keyPanelEdge == KeyboardPanelDock.Edge.LEFT ? 0 : left,
+            keyPanelReservesViewport && keyPanelEdge == KeyboardPanelDock.Edge.TOP ? 0 : safeTop,
+            keyPanelReservesViewport && keyPanelEdge == KeyboardPanelDock.Edge.RIGHT ? 0 : right,
+            keyPanelReservesViewport && keyPanelEdge == KeyboardPanelDock.Edge.BOTTOM ? 0 : bottom);
 
 		return WindowInsetsCompat.CONSUMED;
 	}
@@ -517,8 +626,10 @@ public class SessionActivity extends AppCompatActivity
 		{
 			int inst = bundle.getInt(PARAM_INSTANCE);
 			session = GlobalApp.getSession(inst);
-			bitmap = session.getSurface().getBitmap();
+			synchronized (bitmapWriteLock) { bitmap = session.getSurface().getBitmap(); }
+			displayConnected = true;
 			bindSession();
+			scheduleMonitorLayout();
 		}
 		else if (bundle.containsKey(PARAM_CONNECTION_REFERENCE))
 		{
@@ -672,6 +783,9 @@ public class SessionActivity extends AppCompatActivity
 
 	public void handleBackPressed()
 	{
+        if (disconnectDialog != null) { dismissDisconnectConfirmation(); return; }
+        if (bottomPreviewDialog != null) { bottomPreviewDialog.dismiss(); return; }
+        if (touchPointerView != null && touchPointerView.dismissCommandWheel()) return;
 		// hide keyboards (if any visible) or send alt+f4 to the session
 		if (inputManager != null)
 		{
@@ -694,6 +808,7 @@ public class SessionActivity extends AppCompatActivity
 
 	@Override public boolean onKeyLongPress(int keyCode, KeyEvent event)
 	{
+        if (bottomPreviewDialog != null) return true;
 		if (inputManager.onAndroidKeyLongPress(keyCode))
 			return true;
 		return super.onKeyLongPress(keyCode, event);
@@ -701,6 +816,7 @@ public class SessionActivity extends AppCompatActivity
 
 	boolean handleKeyEvent(KeyEvent event)
 	{
+        if (bottomPreviewDialog != null) return true;
 		return inputManager != null && inputManager.onAndroidKeyEvent(event);
 	}
 
@@ -712,6 +828,7 @@ public class SessionActivity extends AppCompatActivity
 	// combinations (like Win + E to open the explorer).
 	@Override public boolean onKeyDown(int keycode, KeyEvent event)
 	{
+        if (bottomPreviewDialog != null) return true;
 		if (keycode == KeyEvent.KEYCODE_BACK)
 			return super.onKeyDown(keycode, event);
 		return inputManager.onAndroidKeyEvent(event);
@@ -719,15 +836,117 @@ public class SessionActivity extends AppCompatActivity
 
 	@Override public boolean onKeyUp(int keycode, KeyEvent event)
 	{
+        if (bottomPreviewDialog != null) return true;
 		if (keycode == KeyEvent.KEYCODE_BACK)
 			return super.onKeyUp(keycode, event);
 		return inputManager.onAndroidKeyEvent(event);
 	}
 
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (bottomPreviewDialog != null) return true;
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (bottomPreviewDialog != null) return true;
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    static int bottomPreviewHeight(int width, int height) {
+        if (width <= 0 || height <= 0 || width > 65535 || height > 65535) return 0;
+        int rows = Math.min(height, 128);
+        return (long)width * rows * 4 <= 8L * 1024 * 1024 ? rows : 0;
+    }
+
+    private Bitmap freezeBottomPreview() {
+        synchronized (bitmapWriteLock) {
+            Bitmap source = bitmap;
+            if (source == null || source.isRecycled()) return null;
+            int width = source.getWidth(), height = source.getHeight();
+            int rows = bottomPreviewHeight(width, height);
+            if (rows == 0) return null;
+            // Always allocate an independent pixel buffer; a cropped createBitmap may alias source.
+            Bitmap frozen = Bitmap.createBitmap(width, rows, Config.ARGB_8888);
+            try {
+                android.graphics.Canvas canvas = new android.graphics.Canvas(frozen);
+                canvas.drawBitmap(source, new Rect(0, height - rows, width, height),
+                    new Rect(0, 0, width, rows), null);
+                return frozen;
+            } catch (RuntimeException | OutOfMemoryError error) {
+                frozen.recycle();
+                throw error;
+            }
+        }
+    }
+
+    private void showBottomPreview() {
+        if (bottomPreviewDialog != null || isFinishing() || isDestroyed()) return;
+        Bitmap frozen = null;
+        android.widget.ImageView preview = null;
+        try {
+            // Capture before focus/insets change. Do not hide keyboard, resize or reconnect.
+            frozen = freezeBottomPreview();
+            if (frozen == null) {
+                Toast.makeText(this, R.string.ah_bottom_preview_unavailable, Toast.LENGTH_LONG).show();
+                return;
+            }
+            sessionView.cancelTouchGestures();
+            if (inputManager != null) inputManager.cancelPendingEvents();
+            final Bitmap sample = frozen;
+            final android.widget.ImageView image = new android.widget.ImageView(this);
+            preview = image;
+            image.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+            image.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+            image.setImageBitmap(sample);
+            image.setContentDescription(getString(R.string.ah_bottom_preview_image));
+            image.setOnTouchListener((v, event) -> true);
+            image.setOnGenericMotionListener((v, event) -> true);
+            int padding = (int)(16 * getResources().getDisplayMetrics().density + 0.5f);
+            android.widget.LinearLayout content = new android.widget.LinearLayout(this);
+            content.setOrientation(android.widget.LinearLayout.VERTICAL);
+            content.setPadding(padding, padding / 2, padding, 0);
+            android.widget.TextView explanation = new android.widget.TextView(this);
+            explanation.setText(R.string.ah_bottom_preview_info);
+            content.addView(explanation);
+            content.addView(image, new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, padding * 8));
+            androidx.appcompat.app.AlertDialog dialog = new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle(R.string.ah_bottom_preview_title).setView(content)
+                .setPositiveButton(R.string.ah_bottom_preview_close, (d, which) -> d.dismiss()).create();
+            dialog.setCanceledOnTouchOutside(false);
+            dialog.setOnDismissListener(d -> {
+                image.setImageDrawable(null);
+                if (!sample.isRecycled()) sample.recycle();
+                if (bottomPreviewDialog == dialog) bottomPreviewDialog = null;
+            });
+            dialog.setOnKeyListener((d, code, event) -> {
+                if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
+                    if (event.getAction() == KeyEvent.ACTION_UP) dialog.dismiss();
+                    return true;
+                }
+                return false; // Local focus/Close navigation only, not SessionActivity.
+            });
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+            }
+            bottomPreviewDialog = dialog;
+            dialog.show();
+        } catch (RuntimeException | OutOfMemoryError error) {
+            if (bottomPreviewDialog != null) bottomPreviewDialog.dismiss();
+            bottomPreviewDialog = null;
+            if (preview != null) preview.setImageDrawable(null);
+            if (frozen != null && !frozen.isRecycled()) frozen.recycle();
+            Toast.makeText(this, R.string.ah_bottom_preview_unavailable, Toast.LENGTH_LONG).show();
+        }
+    }
+
 	// onKeyMultiple is called for input of some special characters like umlauts
 	// and some symbol characters
 	@Override public boolean onKeyMultiple(int keyCode, int repeatCount, KeyEvent event)
 	{
+        if (bottomPreviewDialog != null) return true;
 		return inputManager.onAndroidKeyEvent(event);
 	}
 
@@ -738,16 +957,20 @@ public class SessionActivity extends AppCompatActivity
 	// LibFreeRDP UI event listener implementation
 	@Override public void OnSettingsChanged(int width, int height, int bpp)
 	{
+        synchronized (bitmapWriteLock) {
 
 		if (bpp > 16)
 			bitmap = Bitmap.createBitmap(width, height, Config.ARGB_8888);
 		else
 			bitmap = Bitmap.createBitmap(width, height, Config.RGB_565);
 
+		com.freerdp.freerdpcore.utils.ResizeDiagnostics.surface(session.getInstance(), bitmap, width, height);
 		session.setSurface(new BitmapDrawable(getResources(), bitmap));
 
 		if (inputManager != null)
 			inputManager.setBitmap(bitmap);
+
+        }
 
 		if (session.getBookmark() == null)
 		{
@@ -768,36 +991,78 @@ public class SessionActivity extends AppCompatActivity
 
 	@Override public void OnGraphicsUpdate(int x, int y, int width, int height)
 	{
-		LibFreeRDP.updateGraphics(session.getInstance(), bitmap, x, y, width, height);
-
-		sessionView.addInvalidRegion(new Rect(x, y, x + width, y + height));
+        long copyStarted = System.nanoTime();
+        Bitmap copiedBitmap;
+        boolean copied;
+        synchronized (bitmapWriteLock) {
+            copiedBitmap = bitmap;
+            if (session == null || copiedBitmap == null || copiedBitmap.isRecycled()) return;
+            copied = LibFreeRDP.updateGraphics(session.getInstance(), copiedBitmap, x, y, width, height);
+        }
+        long copyNanos = System.nanoTime() - copyStarted;
+        com.freerdp.freerdpcore.utils.ResizeDiagnostics.copy(session.getInstance(), copiedBitmap,
+            copied, x, y, width, height);
+        boolean needsMessage = sessionView.addInvalidRegion(new Rect(x, y, x + width, y + height),
+                                                           copyNanos);
 
 		/*
 		 * since sessionView can only be modified from the UI thread any
 		 * modifications to it need to be scheduled
 		 */
 
-		uiHandler.sendEmptyMessage(REFRESH_SESSIONVIEW);
+		if (needsMessage) uiHandler.sendEmptyMessage(REFRESH_SESSIONVIEW);
 	}
 
 	@Override public void OnReconnecting()
 	{
+        sessionView.resetImeContext();
 		railManager.onSessionEnd();
 		uiHandler.sendMessage(Message.obtain(null, DISPLAY_TOAST,
 		                                     getResources().getText(R.string.info_reconnecting)));
 	}
 
+    static boolean canReuseResizeSurface(Bitmap current, int width, int height, int bpp) {
+        return current != null && !current.isRecycled() && current.isMutable()
+            && current.getWidth() == width && current.getHeight() == height
+            && current.getConfig() == (bpp > 16 ? Config.ARGB_8888 : Config.RGB_565);
+    }
+
+    static Bitmap createResizedSurface(Bitmap previous, int width, int height, int bpp) {
+        Bitmap replacement = Bitmap.createBitmap(width, height,
+            bpp > 16 ? Config.ARGB_8888 : Config.RGB_565);
+        if (previous != null && !previous.isRecycled()) {
+            // Do not publish a zero-filled surface while waiting for the first repaint.
+            // Allocate independently: the previous frame may still be in the UI display list.
+            android.graphics.Canvas canvas = new android.graphics.Canvas(replacement);
+            canvas.drawBitmap(previous,
+                new Rect(0, 0, previous.getWidth(), previous.getHeight()),
+                new Rect(0, 0, width, height), null);
+        }
+        return replacement;
+    }
+
 	@Override public void OnGraphicsResize(int width, int height, int bpp)
 	{
-		// replace bitmap
-		if (bpp > 16)
-			bitmap = Bitmap.createBitmap(width, height, Config.ARGB_8888);
-		else
-			bitmap = Bitmap.createBitmap(width, height, Config.RGB_565);
+        synchronized (bitmapWriteLock) {
+        // Protocol resize/DPI negotiation and native repaint still run. A repeated
+        // geometry notification does not require replacing the same Java surface,
+        // cancelling gestures or relaying out the view. New sessions use OnSettingsChanged.
+        if (canReuseResizeSurface(bitmap, width, height, bpp) && session != null
+            && session.getSurface() != null && session.getSurface().getBitmap() == bitmap) {
+            com.freerdp.freerdpcore.utils.ResizeDiagnostics.surface(session.getInstance(), bitmap, width, height);
+            return;
+        }
+        // Keep a provisional image during the server's resize/repaint gap.
+        // The same lock serializes this copy with JNI writes and bitmap replacement.
+        // Protocol updates continue to overwrite the new bitmap normally.
+        bitmap = createResizedSurface(bitmap, width, height, bpp);
+		com.freerdp.freerdpcore.utils.ResizeDiagnostics.surface(session.getInstance(), bitmap, width, height);
 		session.setSurface(new BitmapDrawable(getResources(), bitmap));
 
 		if (inputManager != null)
 			inputManager.setBitmap(bitmap);
+
+        }
 
 		/*
 		 * since sessionView can only be modified from the UI thread any
@@ -936,6 +1201,7 @@ public class SessionActivity extends AppCompatActivity
 
 	@Override public boolean onGenericMotionEvent(MotionEvent e)
 	{
+        if (bottomPreviewDialog != null) return true;
 		super.onGenericMotionEvent(e);
 		return inputManager != null && inputManager.onGenericMotionEvent(e);
 	}
@@ -977,6 +1243,7 @@ public class SessionActivity extends AppCompatActivity
 
 	private void onSessionConnected()
 	{
+        lastMonitorWidth = lastMonitorHeight = 0;
 		Log.v(TAG, "onSessionConnected");
 
 		if (connectCancelledByUser)
@@ -986,8 +1253,21 @@ public class SessionActivity extends AppCompatActivity
 			return;
 		}
 
-		// bind session
+		// A foreground service makes the ongoing connection visible and raises its priority.
+        SessionKeepAliveService.register(this, session.getInstance(), notificationComputerName(),
+                this::disconnectFromNotification);
+        if (Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !getPreferences(MODE_PRIVATE).getBoolean("ahNotificationAsked", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("ahNotificationAsked", true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 24017);
+        }
+
+        // bind session
+		displayConnected = true;
 		bindSession();
+		scheduleMonitorLayout();
 
 		if (ApplicationSettingsActivity.getKeepScreenOnWhenConnected(this))
 		{
@@ -1017,6 +1297,12 @@ public class SessionActivity extends AppCompatActivity
 
 	private void onSessionFailed()
 	{
+        dismissDisconnectConfirmation();
+        if (bottomPreviewDialog != null) bottomPreviewDialog.dismiss();
+        SessionKeepAliveService.unregister(this, session.getInstance());
+		displayConnected = false;
+		uiHandler.removeCallbacks(retryMonitorLayout);
+		uiHandler.removeCallbacks(updateMonitorLayout);
 		Log.v(TAG, "onSessionFailed");
 
 		// cancel any pending input events
@@ -1033,8 +1319,61 @@ public class SessionActivity extends AppCompatActivity
 		closeSessionActivity(RESULT_CANCELED);
 	}
 
+    private String notificationComputerName() {
+        if (session == null) return "";
+        BookmarkBase bookmark = session.getBookmark();
+        return SessionKeepAliveService.computerName(
+            bookmark != null ? bookmark.getLabel() : null,
+            bookmark != null ? bookmark.getHostname() : null, session.getOpenUri());
+    }
+
+    private void showDisconnectConfirmation() {
+        if (disconnectDialog != null || session == null || !displayConnected || connectCancelledByUser
+            || isFinishing() || isDestroyed()) return;
+        final SessionState requestedSession = session;
+        sessionView.cancelTouchGestures();
+        androidx.appcompat.app.AlertDialog dialog = new androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.ah_toolbar_disconnect_title)
+            .setMessage(R.string.ah_toolbar_disconnect_message)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.ah_toolbar_disconnect, (d, which) -> {
+                if (disconnectDialog != d || session != requestedSession || !displayConnected
+                    || connectCancelledByUser || isFinishing() || isDestroyed()) return;
+                if (!disconnectFromNotification())
+                    Toast.makeText(this, R.string.ah_toolbar_disconnect_failed, Toast.LENGTH_SHORT).show();
+            })
+            .create();
+        dialog.setOnDismissListener(d -> {
+            if (disconnectDialog == d) disconnectDialog = null;
+        });
+        disconnectDialog = dialog;
+        dialog.show();
+    }
+
+    private void dismissDisconnectConfirmation() {
+        if (disconnectDialog == null) return;
+        androidx.appcompat.app.AlertDialog dialog = disconnectDialog;
+        disconnectDialog = null;
+        dialog.dismiss();
+    }
+
+    private boolean disconnectFromNotification() {
+        if (session == null || !displayConnected) return false;
+        connectCancelledByUser = true;
+        if (inputManager != null) inputManager.cancelPendingEvents();
+        boolean requested = LibFreeRDP.disconnect(session.getInstance());
+        if (!requested) connectCancelledByUser = false;
+        return requested;
+    }
+
 	private void onSessionDisconnected()
 	{
+        dismissDisconnectConfirmation();
+        if (bottomPreviewDialog != null) bottomPreviewDialog.dismiss();
+        SessionKeepAliveService.unregister(this, session.getInstance());
+		displayConnected = false;
+		uiHandler.removeCallbacks(retryMonitorLayout);
+		uiHandler.removeCallbacks(updateMonitorLayout);
 		Log.v(TAG, "onSessionDisconnected");
 
 		// cancel any pending input events

@@ -170,6 +170,18 @@ public class LibFreeRDP
 	private static native boolean freerdp_update_graphics(long inst, Bitmap bitmap, int x, int y,
 	                                                      int width, int height);
 
+    public static final int TOUCH_DOWN = 0, TOUCH_MOVE = 1, TOUCH_UP = 2, TOUCH_CANCEL = 3;
+    private static native boolean freerdp_is_touch_supported(long inst);
+    private static native boolean freerdp_send_touch_event(long inst, int id, int action, int x, int y);
+    public static boolean isTouchSupported(long inst) { return inst != 0 && freerdp_is_touch_supported(inst); }
+    public static boolean sendTouchEvent(long inst, int contactId, int action, int x, int y) {
+        return inst != 0 && action >= TOUCH_DOWN && action <= TOUCH_CANCEL
+            && freerdp_send_touch_event(inst, contactId, action, x, y);
+    }
+    public static boolean cancelTouchContacts(long inst) {
+        return inst != 0 && freerdp_send_touch_event(inst, 0, 4, 0, 0);
+    }
+
 	private static native boolean freerdp_send_cursor_event(long inst, int x, int y, int flags);
 
 	private static native boolean freerdp_send_key_event(long inst, int keycode, boolean down);
@@ -279,6 +291,7 @@ public class LibFreeRDP
 
 		args.add(TAG);
 		args.add("/gdi:sw");
+        com.freerdp.freerdpcore.utils.CodecDiagnostics.logInventory();
 
 		final String clientName = ApplicationSettingsActivity.getClientName(context);
 		if (!clientName.isEmpty())
@@ -518,6 +531,7 @@ public class LibFreeRDP
 		// Now we only support Software GDI
 		args.add(TAG);
 		args.add("/gdi:sw");
+        com.freerdp.freerdpcore.utils.CodecDiagnostics.logInventory();
 
 		final String clientName = ApplicationSettingsActivity.getClientName(context);
 		if (!clientName.isEmpty())
@@ -627,6 +641,11 @@ public class LibFreeRDP
 	{
 		return freerdp_send_monitor_layout(inst, width, height);
 	}
+
+    // JNI signature (JIIII)V. Never serialize the native instance handle.
+    private static void OnResizeDiagnostic(long inst, int event, int width, int height, int flags) {
+        com.freerdp.freerdpcore.utils.ResizeDiagnostics.record(inst, event, width, height, flags);
+    }
 
 	private static void OnConnectionSuccess(long inst)
 	{

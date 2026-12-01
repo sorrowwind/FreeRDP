@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="kbd_nav_insert">Insert</string>
+    <string name="kbd_nav_home">Home</string>
+    <string name="kbd_nav_pgup">Page up</string>
+    <string name="kbd_nav_delete">Delete</string>
+    <string name="kbd_nav_end">End</string>
+    <string name="kbd_nav_pgdn">Page down</string>
+    <string name="kbd_nav_up">Up arrow</string>
+    <string name="kbd_nav_left">Left arrow</string>
+    <string name="kbd_nav_down">Down arrow</string>
+    <string name="kbd_nav_right">Right arrow</string>
+</resources>

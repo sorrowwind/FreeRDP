@@ -23,6 +23,7 @@ import com.freerdp.freerdpcore.domain.BookmarkBase;
 import com.freerdp.freerdpcore.services.ManualBookmarkGateway;
 import com.freerdp.freerdpcore.services.QuickConnectHistoryGateway;
 
+import java.net.Inet4Address;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -33,6 +34,8 @@ public class HomeViewModel extends AndroidViewModel
 {
 	private final MutableLiveData<List<BookmarkBase>> bookmarks =
 	    new MutableLiveData<>(Collections.emptyList());
+    private final MutableLiveData<List<Inet4Address>> tailnetTargets = new MutableLiveData<>();
+    final TailnetReminder.Dismissal tailnetDismissal = new TailnetReminder.Dismissal();
 	private String currentQuery = "";
 	private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
@@ -52,6 +55,19 @@ public class HomeViewModel extends AndroidViewModel
 	{
 		return bookmarks;
 	}
+
+    LiveData<List<Inet4Address>> getTailnetTargets() { return tailnetTargets; }
+
+    void refreshTailnetTargets() {
+        executor.execute(() -> {
+            List<Inet4Address> targets = new ArrayList<>();
+            for (BookmarkBase bookmark : manualBookmarkGateway.findAll()) {
+                Inet4Address ip = TailnetReminder.parseTarget(bookmark.getHostname());
+                if (ip != null && !targets.contains(ip)) targets.add(ip);
+            }
+            tailnetTargets.postValue(targets);
+        });
+    }
 
 	public String getCurrentQuery()
 	{
@@ -86,7 +102,9 @@ public class HomeViewModel extends AndroidViewModel
 	{
 		executor.execute(() -> {
 			manualBookmarkGateway.delete(id);
+            com.freerdp.freerdpcore.utils.BookmarkConnectionHistory.forget(getApplication(), id);
 			loadBookmarks(currentQuery);
+            refreshTailnetTargets();
 		});
 	}
 

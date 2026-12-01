@@ -1,0 +1,22 @@
+<resources>
+    <dimen name="tp_wheel_target">48dp</dimen>
+    <dimen name="tp_wheel_command_target">60dp</dimen>
+    <string name="tp_left_click">Left click</string>
+    <string name="tp_right_click">Right click</string>
+    <string name="tp_vertical_scroll">Vertical scrolling: hold and drag up or down</string>
+    <string name="tp_exit_mouse">Exit mouse mode</string>
+    <string name="tp_reset_view">Reset zoom to 100% and return to the top-left</string>
+    <string name="tp_horizontal_scroll">Horizontal scrolling: hold and drag left or right</string>
+    <string name="tp_left_short">Left</string>
+    <string name="tp_right_short">Right</string>
+    <string name="tp_vertical_short">Vertical</string>
+    <string name="tp_middle_short">Middle</string>
+    <string name="tp_exit_short">Exit</string>
+    <string name="tp_reset_short">100%</string>
+    <string name="tp_horizontal_short">Horiz.</string>
+    <string name="tp_keyboard_short">Keyboard</string>
+    <string name="tp_hide_commands">Close mouse commands</string>
+    <string name="tp_show_commands">Open mouse commands</string>
+    <string name="tp_commands_expanded">Expanded</string>
+    <string name="tp_commands_collapsed">Collapsed</string>
+</resources>

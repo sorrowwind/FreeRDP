@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ah_swipe_unlocked">Прокрутка свайпом включена. Нажмите, чтобы заблокировать</string>
+    <string name="ah_swipe_locked">Прокрутка свайпом заблокирована. Нажмите, чтобы включить</string>
+    <string name="ah_swipe_enabled_hint">Прокрутка одним пальцем включена</string>
+    <string name="ah_swipe_disabled_hint">Прокрутка заблокирована. Касания, удержание и жесты двумя пальцами работают.</string>
+</resources>

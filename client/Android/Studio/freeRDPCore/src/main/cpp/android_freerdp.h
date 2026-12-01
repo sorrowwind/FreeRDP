@@ -31,6 +31,13 @@ typedef struct
 	HANDLE thread;
 
 	BOOL is_connected;
+	volatile LONG ahTouchReady;
+	volatile LONG ahTouchGeneration;
+	/* Touch contact state belongs exclusively to the network event thread. */
+	BOOL ahTouchActive[32];
+	INT32 ahTouchX[32], ahTouchY[32];
+	volatile LONG ahResizeRefreshPending;
+	UINT64 ahResizeRefreshDue; /* Network thread only; monotonic milliseconds. */
 
 	BOOL clipboardSync;
 	wClipboard* clipboard;

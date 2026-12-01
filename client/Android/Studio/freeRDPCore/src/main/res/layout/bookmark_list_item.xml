@@ -19,17 +19,25 @@
 <RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="?attr/selectableItemBackground"
-    android:minHeight="?attr/listPreferredItemHeight">
+    android:layout_marginStart="12dp"
+    android:layout_marginEnd="12dp"
+    android:layout_marginTop="6dp"
+    android:layout_marginBottom="6dp"
+    android:paddingTop="16dp"
+    android:paddingBottom="16dp"
+    android:background="@drawable/ah_bookmark_frame"
+    android:foreground="?attr/selectableItemBackground"
+    android:focusable="true"
+    android:minHeight="148dp">
 
     <ImageView
         android:id="@+id/bookmark_icon1"
         android:layout_width="40dp"
         android:layout_height="40dp"
-        android:layout_alignParentLeft="true"
+        android:layout_alignParentStart="true"
         android:layout_centerVertical="true"
-        android:layout_marginLeft="6dp"
-        android:contentDescription="@+id/bookmark_icon1"
+        android:layout_marginStart="8dp"
+        android:importantForAccessibility="no"
         android:padding="8dp"
         android:visibility="gone" />
 
@@ -37,11 +45,11 @@
         android:id="@+id/bookmark_icon2"
         android:layout_width="48dp"
         android:layout_height="48dp"
-        android:layout_alignParentRight="true"
+        android:layout_alignParentEnd="true"
         android:layout_centerVertical="true"
         android:background="?attr/selectableItemBackgroundBorderless"
-        android:contentDescription="@+id/bookmark_icon2"
-        android:focusable="false"
+        android:contentDescription="@string/ah_bookmark_no_session"
+        android:focusable="true"
         android:focusableInTouchMode="false"
         android:padding="12dp"
         android:src="@drawable/ic_more_vert" />
@@ -50,25 +58,42 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_centerVertical="true"
-        android:layout_toRightOf="@id/bookmark_icon1"
-        android:layout_toLeftOf="@id/bookmark_icon2"
+        android:layout_toEndOf="@id/bookmark_icon1"
+        android:layout_toStartOf="@id/bookmark_icon2"
         android:orientation="vertical"
-        android:paddingLeft="6dp"
-        android:paddingRight="4dp">
+        android:paddingStart="8dp"
+        android:paddingEnd="4dp">
 
         <TextView
             android:id="@+id/bookmark_text1"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textAppearance="?android:attr/textAppearanceLarge" />
+            android:textSize="20sp"
+            android:textStyle="bold"
+            android:textColor="?android:attr/textColorPrimary" />
 
         <TextView
             android:id="@+id/bookmark_text2"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingBottom="4dip"
+            android:paddingTop="4dp"
+            android:paddingBottom="8dp"
             android:textAppearance="?android:attr/textAppearanceSmall" />
 
+        <TextView
+            android:id="@+id/bookmark_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="14sp"
+            android:textColor="?android:attr/textColorPrimary"
+            android:textStyle="bold" />
+        <TextView
+            android:id="@+id/bookmark_last_connection"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="4dp"
+            android:textSize="13sp"
+            android:textColor="?android:attr/textColorSecondary" />
     </LinearLayout>
 
 </RelativeLayout>

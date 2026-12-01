@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ah_swipe_unlocked">Swipe scrolling is on. Tap to lock one-finger scrolling</string>
+    <string name="ah_swipe_locked">Swipe scrolling is locked. Tap to enable one-finger scrolling</string>
+    <string name="ah_swipe_enabled_hint">One-finger swipe scrolling is on</string>
+    <string name="ah_swipe_disabled_hint">Swipe scrolling locked. Taps, long presses and two-finger gestures still work.</string>
+</resources>

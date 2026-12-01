@@ -1,0 +1,5 @@
+<resources>
+    <string name="ah_tailnet_not_visible">Приложение не видит Tailscale. Если эти компьютеры подключены через него, включите его.</string>
+    <string name="ah_tailnet_unconfirmed">Не удалось подтвердить подключение Tailscale. Если эти компьютеры используют его, проверьте соединение.</string>
+    <string name="ah_tailnet_dismiss">Скрыть подсказку о Tailscale</string>
+</resources>

@@ -25,6 +25,7 @@ import androidx.lifecycle.MutableLiveData;
 import com.freerdp.freerdpcore.data.AppDatabase;
 import com.freerdp.freerdpcore.data.HistoryDatabase;
 import com.freerdp.freerdpcore.domain.BookmarkBase;
+import com.freerdp.freerdpcore.utils.BookmarkConnectionHistory;
 import com.freerdp.freerdpcore.domain.ConnectionReference;
 import com.freerdp.freerdpcore.services.ManualBookmarkGateway;
 import com.freerdp.freerdpcore.services.QuickConnectHistoryGateway;
@@ -175,7 +176,8 @@ public class BookmarkViewModel extends AndroidViewModel
 			return;
 
 		executor.execute(() -> {
-			bookmark.readFromSharedPreferences(prefs);
+			String previousTarget = BookmarkConnectionHistory.targetKey(bookmark);
+            bookmark.readFromSharedPreferences(prefs);
 
 			if (bookmark.getType() == BookmarkBase.TYPE_MANUAL)
 			{
@@ -184,6 +186,8 @@ public class BookmarkViewModel extends AndroidViewModel
 				if (bookmark.getId() > 0)
 				{
 					manualBookmarkGateway.update(bookmark);
+                    if (!previousTarget.equals(BookmarkConnectionHistory.targetKey(bookmark)))
+                        BookmarkConnectionHistory.forget(getApplication(), bookmark.getId());
 				}
 				else
 				{

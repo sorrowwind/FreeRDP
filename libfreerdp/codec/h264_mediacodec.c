@@ -1329,8 +1329,16 @@ static BOOL mediacodec_init(H264_CONTEXT* h264)
 		goto EXCEPTION;
 	}
 
-	sys->decoderStarted = TRUE;
-	return TRUE;
+    sys->decoderStarted = TRUE;
+    // Emit the actual successfully started decoder, not just an inventory candidate.
+    if (__builtin_available(android 28, *)) {
+        char* selectedName = nullptr;
+        if (AMediaCodec_getName(sys->decoder, &selectedName) == AMEDIA_OK) {
+            WLog_Print(h264->log, WLOG_INFO, "AH.Codec started decoder=%s", selectedName);
+            AMediaCodec_releaseName(sys->decoder, selectedName);
+        }
+    }
+    return TRUE;
 EXCEPTION:
 	mediacodec_uninit(h264);
 	return FALSE;

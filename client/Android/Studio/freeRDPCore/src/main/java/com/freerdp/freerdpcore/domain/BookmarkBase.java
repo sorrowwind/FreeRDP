@@ -380,7 +380,7 @@ public class BookmarkBase implements Parcelable, Cloneable
 		screenSettings.setResolution(sharedPrefs.getString(keyResolution, "automatic"),
 		                             sharedPrefs.getInt(keyWidth, 800),
 		                             sharedPrefs.getInt(keyHeight, 600));
-		screenSettings.setScale(sharedPrefs.getString(keyScaleMode, "100"),
+		screenSettings.setScale(sharedPrefs.getString(keyScaleMode, "180"),
 		                        sharedPrefs.getInt(keyScaleDesktop, 100),
 		                        sharedPrefs.getInt(keyScaleDevice, 100));
 
@@ -604,7 +604,8 @@ public class BookmarkBase implements Parcelable, Cloneable
 		private int colors = 32;
 		private int width = 0;
 		private int height = 0;
-		private String scaleMode = "100";
+		// AH: readable default for new connections; explicit saved scales are preserved.
+		private String scaleMode = "180";
 		private int scaleDesktop = 100;
 		private int scaleDevice = 100;
 

@@ -13,6 +13,7 @@
 #include <freerdp/config.h>
 
 #include <winpr/crt.h>
+#include <winpr/interlocked.h>
 
 #include <freerdp/freerdp.h>
 #include <freerdp/client.h>
@@ -23,6 +24,100 @@
 
 #include "android_freerdp.h"
 #include "android_cliprdr.h"
+
+/* Network-thread-only RDPEI dispatch. Never use FreeRDP's mouse fallback. */
+static BOOL android_touch_channel_ready(androidContext* afc)
+{
+    RdpeiClientContext* touch = afc->common.rdpei;
+    return touch && touch->IsReady && touch->IsReady(touch);
+}
+
+void android_touch_cancel_all(freerdp* inst)
+{
+    androidContext* afc = (androidContext*)inst->context;
+    RdpeiClientContext* touch = afc->common.rdpei;
+    if (touch && !android_touch_channel_ready(afc))
+        return; /* suspended: retain contact records for cancellation on resume */
+    for (INT32 id = 0; id < 32; id++)
+    {
+        if (afc->ahTouchActive[id] && touch && touch->TouchCancel)
+        {
+            INT32 contactId = 0;
+            const UINT rc = touch->TouchCancel(touch, id, afc->ahTouchX[id],
+                                              afc->ahTouchY[id], &contactId);
+            if (rc != CHANNEL_RC_OK)
+                WLog_WARN(TAG, "Direct Touch cancellation failed: %u", rc);
+        }
+        afc->ahTouchActive[id] = FALSE;
+    }
+}
+
+void android_touch_refresh(freerdp* inst)
+{
+    androidContext* afc = (androidContext*)inst->context;
+    const BOOL ready = android_touch_channel_ready(afc);
+    if (!ready && InterlockedCompareExchange(&afc->ahTouchReady, 0, 0))
+        InterlockedIncrement(&afc->ahTouchGeneration);
+    if (ready && !InterlockedCompareExchange(&afc->ahTouchReady, 0, 0))
+        android_touch_cancel_all(inst); /* clear pre-suspension contacts before accepting input */
+    InterlockedExchange(&afc->ahTouchReady, ready ? 1 : 0);
+}
+
+static void android_process_touch(freerdp* inst, const ANDROID_EVENT_TOUCH* event)
+{
+    androidContext* afc = (androidContext*)inst->context;
+    if (event->generation != InterlockedCompareExchange(&afc->ahTouchGeneration, 0, 0))
+        return;
+    if (event->action == 4)
+    {
+        android_touch_cancel_all(inst);
+        return;
+    }
+    const INT32 id = event->id;
+    if (id < 0 || id >= 32 || !android_touch_channel_ready(afc))
+        return;
+    RdpeiClientContext* touch = afc->common.rdpei;
+    const UINT32 width = freerdp_settings_get_uint32(inst->context->settings, FreeRDP_DesktopWidth);
+    const UINT32 height = freerdp_settings_get_uint32(inst->context->settings, FreeRDP_DesktopHeight);
+    if (!width || !height) return;
+    const INT32 x = (INT32)MIN((UINT32)event->x, width - 1);
+    const INT32 y = (INT32)MIN((UINT32)event->y, height - 1);
+    INT32 contactId = -1;
+    UINT rc = CHANNEL_RC_OK;
+    if (event->action == 0)
+    {
+        if (afc->ahTouchActive[id])
+        {
+            rc = touch->TouchCancel(touch, id, afc->ahTouchX[id], afc->ahTouchY[id], &contactId);
+            afc->ahTouchActive[id] = FALSE;
+            if (rc != CHANNEL_RC_OK)
+                return;
+        }
+        rc = touch->TouchBegin(touch, id, x, y, &contactId);
+        if (rc == CHANNEL_RC_OK && contactId < 0) rc = ERROR_NOT_READY;
+        afc->ahTouchActive[id] = (rc == CHANNEL_RC_OK);
+    }
+    else if (afc->ahTouchActive[id])
+    {
+        if (event->action == 1)
+            rc = touch->TouchUpdate(touch, id, x, y, &contactId);
+        else if (event->action == 2)
+            rc = touch->TouchEnd(touch, id, x, y, &contactId);
+        else
+            rc = touch->TouchCancel(touch, id, x, y, &contactId);
+        if (event->action != 1)
+            afc->ahTouchActive[id] = FALSE;
+    }
+    afc->ahTouchX[id] = x;
+    afc->ahTouchY[id] = y;
+    if (rc != CHANNEL_RC_OK)
+    {
+        WLog_WARN(TAG, "Direct Touch event failed: %u", rc);
+        android_touch_cancel_all(inst);
+        InterlockedIncrement(&afc->ahTouchGeneration);
+        InterlockedExchange(&afc->ahTouchReady, 0);
+    }
+}
 
 /* Merges a pure move into a pure move still waiting at the tail of the queue */
 WINPR_ATTR_NODISCARD
@@ -62,6 +157,73 @@ BOOL android_push_event(freerdp* inst, ANDROID_EVENT* event)
 		return FALSE;
 
 	EnterCriticalSection(&queue->lock);
+
+    if (event->type == EVENT_TYPE_TOUCH)
+    {
+        ANDROID_EVENT_TOUCH* incoming = (ANDROID_EVENT_TOUCH*)event;
+        const LONG generation = InterlockedCompareExchange(&aCtx->ahTouchGeneration, 0, 0);
+        if (incoming->generation != generation)
+        {
+            LeaveCriticalSection(&queue->lock);
+            return FALSE;
+        }
+        /* Retired channel epochs cannot release current contacts; discard only
+         * those stale events, never an UP/CANCEL from the current gesture. */
+        for (size_t i = 0; i < queue->count;)
+        {
+            ANDROID_EVENT* old = queue->events[i];
+            if (old->type == EVENT_TYPE_TOUCH && ((ANDROID_EVENT_TOUCH*)old)->generation != generation)
+            {
+                android_event_free(old);
+                queue->count--;
+                memmove(&queue->events[i], &queue->events[i + 1],
+                        (queue->count - i) * sizeof(*queue->events));
+            }
+            else i++;
+        }
+        size_t pending = 0;
+        BOOL cancelPending = FALSE;
+        for (size_t i = 0; i < queue->count; i++)
+        {
+            if (queue->events[i]->type != EVENT_TYPE_TOUCH) continue;
+            pending++;
+            ANDROID_EVENT_TOUCH* old = (ANDROID_EVENT_TOUCH*)queue->events[i];
+            if (old->generation == incoming->generation)
+            {
+                if (old->action == 0) cancelPending = FALSE;
+                else if (old->action == 4) cancelPending = TRUE;
+            }
+        }
+        if (incoming->action == 4 && cancelPending)
+        {
+            LeaveCriticalSection(&queue->lock);
+            android_event_free(event);
+            return TRUE;
+        }
+        if (incoming->action == 1 && queue->count)
+        {
+            ANDROID_EVENT* tail = queue->events[queue->count - 1];
+            if (tail->type == EVENT_TYPE_TOUCH)
+            {
+                ANDROID_EVENT_TOUCH* old = (ANDROID_EVENT_TOUCH*)tail;
+                if (old->action == 1 && old->id == incoming->id && old->generation == incoming->generation)
+                {
+                    old->x = incoming->x; old->y = incoming->y;
+                    LeaveCriticalSection(&queue->lock);
+                    android_event_free(event);
+                    return TRUE;
+                }
+            }
+        }
+        /* Leave room for 32 contact releases. Never evict a queued UP/CANCEL.
+         * CANCEL_ALL is always accepted (and duplicate requests coalesce). */
+        const size_t limit = (incoming->action == 2 || incoming->action == 3) ? 288 : 256;
+        if (incoming->action != 4 && pending >= limit)
+        {
+            LeaveCriticalSection(&queue->lock);
+            return FALSE; /* caller frees; Java requests cancel-all */
+        }
+    }
 
 	if (android_coalesce_cursor_move(queue, event))
 	{
@@ -137,6 +299,7 @@ static BOOL android_process_event(ANDROID_EVENT_QUEUE* queue, freerdp* inst)
 	context = inst->context;
 	WINPR_ASSERT(context);
 
+	size_t touchProcessed = 0;
 	for (;;)
 	{
 		BOOL rc = FALSE;
@@ -181,6 +344,12 @@ static BOOL android_process_event(ANDROID_EVENT_QUEUE* queue, freerdp* inst)
 			}
 			break;
 
+			case EVENT_TYPE_TOUCH:
+				touchProcessed++;
+				android_process_touch(inst, (const ANDROID_EVENT_TOUCH*)event);
+				rc = TRUE; /* unavailable touch must not disconnect the desktop */
+				break;
+
 			case EVENT_TYPE_CURSOR:
 			{
 				ANDROID_EVENT_CURSOR* cursor_event = (ANDROID_EVENT_CURSOR*)event;
@@ -215,6 +384,14 @@ static BOOL android_process_event(ANDROID_EVENT_QUEUE* queue, freerdp* inst)
 
 		if (!rc)
 			return FALSE;
+        if (touchProcessed >= 64)
+        {
+            EnterCriticalSection(&queue->lock);
+            const BOOL pending = queue->count > 0;
+            LeaveCriticalSection(&queue->lock);
+            if (pending) (void)SetEvent(queue->isSet);
+            break; /* service server channel/lifecycle events between batches */
+        }
 	}
 
 	return TRUE;
@@ -510,6 +687,10 @@ void android_event_free(ANDROID_EVENT* event)
 
 		case EVENT_TYPE_KEY_AS_UNICODE:
 			android_event_key_as_unicode_free((ANDROID_EVENT_KEY_AS_UNICODE*)event);
+			break;
+
+		case EVENT_TYPE_TOUCH:
+			free(event);
 			break;
 
 		case EVENT_TYPE_CURSOR:

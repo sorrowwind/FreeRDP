@@ -1,0 +1,5 @@
+<resources>
+    <string name="ah_tailnet_not_visible">Tailscale is not visible to this app. If these hosts use it, turn it on.</string>
+    <string name="ah_tailnet_unconfirmed">Tailscale could not be confirmed. If these hosts use it, check the connection.</string>
+    <string name="ah_tailnet_dismiss">Dismiss Tailscale reminder</string>
+</resources>

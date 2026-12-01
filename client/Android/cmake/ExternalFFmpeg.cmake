@@ -42,7 +42,10 @@ set(NDK_SYSROOT "${NDK_ROOT}/toolchains/llvm/prebuilt/${NDK_HOST_PLATFORM}/sysro
 set(FFMPEG_CC "${NDK_TOOLCHAIN_BIN}/${FFMPEG_CLANG_TARGET}-clang")
 set(FFMPEG_CXX "${NDK_TOOLCHAIN_BIN}/${FFMPEG_CLANG_TARGET}-clang++")
 
+# Target compilers are absolute paths below. Keep the host PATH unchanged:
+# NDK DLLs ahead of MinGW host GCC can break configure's host compiler probes.
 find_package(PkgConfig REQUIRED)
+find_program(FFMPEG_BUILD_SHELL NAMES bash sh REQUIRED)
 
 # Conditionally add ac_cv_c_bigendian env var (arm64 only)
 if(FFMPEG_BIGENDIAN STREQUAL "no")
@@ -69,13 +72,13 @@ ExternalProject_Add(
   LIST_SEPARATOR |
   DEPENDS ${ANDROID_NATIVE_DEPS}
   CONFIGURE_COMMAND
-    ${CMAKE_COMMAND} -E env "PATH=${NDK_TOOLCHAIN_BIN}:$ENV{PATH}"
+    ${CMAKE_COMMAND} -E env
     "PKG_CONFIG_PATH=${DEPS_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}/pkgconfig" ${FFMPEG_BIGENDIAN_ENV}
-    <SOURCE_DIR>/configure --cross-prefix=${NDK_TOOLCHAIN_BIN}/llvm- --cc=${FFMPEG_CC} --cxx=${FFMPEG_CXX}
+    ${FFMPEG_BUILD_SHELL} ${CMAKE_CURRENT_LIST_DIR}/RunFFmpeg.sh <SOURCE_DIR>/configure --cross-prefix=${NDK_TOOLCHAIN_BIN}/llvm- --cc=${FFMPEG_CC} --cxx=${FFMPEG_CXX}
     --pkg-config=${PKG_CONFIG_EXECUTABLE} --sysroot=${NDK_SYSROOT} --arch=${FFMPEG_ARCH} ${FFMPEG_CPU}
     --extra-ldflags="${FFMPEG_LDFLAGS}" ${FFMPEG_EXTRA_ARGS} --target-os=android --enable-cross-compile --enable-pic
     --enable-lto --enable-jni --enable-mediacodec --enable-shared --disable-static --disable-programs --disable-doc
     --prefix=${DEPS_INSTALL_DIR} --libdir=${DEPS_INSTALL_DIR}/${CMAKE_INSTALL_LIBDIR}
-  BUILD_COMMAND ${CMAKE_COMMAND} -E env "PATH=${NDK_TOOLCHAIN_BIN}:$ENV{PATH}" make -j
-  INSTALL_COMMAND ${CMAKE_COMMAND} -E env "PATH=${NDK_TOOLCHAIN_BIN}:$ENV{PATH}" make -j install
+  BUILD_COMMAND make -j2
+  INSTALL_COMMAND make -j2 install
 )

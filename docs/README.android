@@ -14,7 +14,7 @@ Build requirements
 For the Android port some additional dependencies need to be fulfilled:
 
 * for JNI
-- CMake >= 3.13 (install CMake from Android SDK. It is part of the SDK Tools)
+- CMake >= 3.26 (install CMake from Android SDK. It is part of the SDK Tools)
 - Android NDK (>= r23)
 
 * for the Java GUI

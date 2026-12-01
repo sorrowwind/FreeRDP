@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ah_bottom_preview_button">Локальный снимок нижних 128 строк</string>
+    <string name="ah_bottom_preview_title">Снимок нижней полосы</string>
+    <string name="ah_bottom_preview_info">Локальная копия, снятая до открытия окна. Это не исправление и не живое изображение. После снимка окно может изменить фокус или отступы. Ничего не сохраняется и не отправляется.</string>
+    <string name="ah_bottom_preview_image">Неподвижная копия нижних строк изображения</string>
+    <string name="ah_bottom_preview_close">Закрыть</string>
+    <string name="ah_bottom_preview_unavailable">Локальный снимок недоступен или превышает безопасный размер.</string>
+</resources>

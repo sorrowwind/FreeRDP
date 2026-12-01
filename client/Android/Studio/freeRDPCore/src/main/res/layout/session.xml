@@ -16,19 +16,11 @@
     android:fitsSystemWindows="true">
 
     <!-- children are specified bottom-up so that we have a correct z-order in our final layout -->
-    <com.freerdp.freerdpcore.presentation.ExtendedKeyboardView
-        android:id="@+id/extended_keyboard"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_alignParentBottom="true"
-        android:visibility="gone" />
-
     <com.freerdp.freerdpcore.presentation.ScrollView2D
         android:id="@+id/sessionScrollView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:layout_above="@id/extended_keyboard"
-        android:layout_alignParentTop="true"
+
         android:drawingCacheQuality="low"
         android:isScrollContainer="true"
         android:scrollbars="horizontal|vertical">
@@ -54,7 +46,19 @@
         android:id="@+id/touchPointerView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:layout_alignLeft="@id/sessionScrollView"
+        android:layout_alignRight="@id/sessionScrollView"
+        android:layout_alignTop="@id/sessionScrollView"
+        android:layout_alignBottom="@id/sessionScrollView"
         android:visibility="invisible" />
+
+    <!-- The extra keys can be docked to any edge. Java links the desktop bounds to the selected edge. -->
+    <com.freerdp.freerdpcore.presentation.ExtendedKeyboardView
+        android:id="@+id/extended_keyboard"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_alignParentBottom="true"
+        android:visibility="gone" />
 
     <include
         layout="@layout/floating_toolbar"
