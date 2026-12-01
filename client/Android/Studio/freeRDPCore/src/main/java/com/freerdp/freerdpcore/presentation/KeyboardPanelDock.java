@@ -25,6 +25,12 @@ final class KeyboardPanelDock {
     }
 
     static boolean reserves(Edge edge, boolean visible, boolean expanded, int imeBottom) {
+        return reserves(edge, visible, expanded, imeBottom, false);
+    }
+
+    static boolean reserves(Edge edge, boolean visible, boolean expanded, int imeBottom,
+                            boolean overlay) {
+        if (overlay) return false;
         return visible && (edge != Edge.BOTTOM || KeyboardViewport.reserveKeyPanel(true, expanded, imeBottom));
     }
 
@@ -38,9 +44,14 @@ final class KeyboardPanelDock {
 
     static void positionPanel(View panel, Edge edge, int sideWidth, int left, int top,
                               int right, int bottom) {
+        positionPanel(panel, edge, sideWidth, left, top, right, bottom, false);
+    }
+
+    static void positionPanel(View panel, Edge edge, int sideWidth, int left, int top,
+                              int right, int bottom, boolean overlay) {
         RelativeLayout.LayoutParams p = (RelativeLayout.LayoutParams)panel.getLayoutParams();
         int width = edge.side() ? sideWidth : ViewGroup.LayoutParams.MATCH_PARENT;
-        int height = edge.side() ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT;
+        int height = edge.side() && !overlay ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT;
         int leftMargin = edge == Edge.LEFT ? left : 0;
         int rightMargin = edge == Edge.RIGHT ? right : 0;
         int topMargin = edge == Edge.BOTTOM ? 0 : top;

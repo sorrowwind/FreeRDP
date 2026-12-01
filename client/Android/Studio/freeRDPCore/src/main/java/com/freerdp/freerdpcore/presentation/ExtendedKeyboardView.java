@@ -81,6 +81,8 @@ public class ExtendedKeyboardView extends LinearLayout
 	private int currentPage = PAGE_SPECIAL;
 	private boolean expanded = false;
 	private boolean sideDocked;
+    private boolean overlayAppearance;
+    private float overlayOpacity = 1f;
 	private int insetLeft = 0;
 	private int insetRight = 0;
 	private int insetBottom = 0;
@@ -97,6 +99,31 @@ public class ExtendedKeyboardView extends LinearLayout
 		build();
 		applyInsets();
 	}
+
+    void setOverlayAppearance(boolean overlay, float opacity)
+    {
+        if (overlayAppearance == overlay && overlayOpacity == opacity) return;
+        overlayAppearance = overlay;
+        overlayOpacity = opacity;
+        animate().cancel();
+        setAlpha(overlay ? opacity : 1f);
+    }
+
+    void setPanelVisible(boolean visible)
+    {
+        if ((getVisibility() == VISIBLE) == visible) return;
+        animate().cancel();
+        if (!visible) {
+            setVisibility(GONE);
+            setAlpha(overlayAppearance ? overlayOpacity : 1f);
+            return;
+        }
+        // Nothing changes geometry during the fade; only this view is composited.
+        boolean fade = overlayAppearance && android.animation.ValueAnimator.areAnimatorsEnabled();
+        setAlpha(fade ? 0f : (overlayAppearance ? overlayOpacity : 1f));
+        setVisibility(VISIBLE);
+        if (fade) animate().alpha(overlayOpacity).setDuration(140L).start();
+    }
 
 	public void setListener(Listener l)
 	{

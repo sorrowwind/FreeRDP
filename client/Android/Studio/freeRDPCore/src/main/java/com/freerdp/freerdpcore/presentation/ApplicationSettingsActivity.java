@@ -243,6 +243,19 @@ public class ApplicationSettingsActivity
             .getString(context.getString(R.string.pref_key_key_panel_edge), "bottom"));
     }
 
+    static boolean getKeyPanelOverlay(Context context)
+    {
+        return PreferenceManager.getDefaultSharedPreferences(context)
+            .getBoolean(context.getString(R.string.pref_key_key_panel_overlay), false);
+    }
+
+    static float getKeyPanelOverlayOpacity(Context context)
+    {
+        int percent = PreferenceManager.getDefaultSharedPreferences(context)
+            .getInt(context.getString(R.string.pref_key_key_panel_opacity), 80);
+        return Math.max(40, Math.min(100, percent)) / 100f;
+    }
+
 	public static int getDisconnectTimeout(Context context)
 	{
 		SharedPreferences preferences = get(context);

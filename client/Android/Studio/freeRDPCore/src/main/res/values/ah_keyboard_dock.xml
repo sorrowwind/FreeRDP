@@ -18,4 +18,10 @@
         <item>left</item>
         <item>right</item>
     </string-array>
+    <string name="pref_title_key_panel_overlay">Extra keys over the screen</string>
+    <string name="pref_summary_key_panel_overlay">Keep the remote screen size. Hold the keyboard button to show or hide extra keys without opening the Android keyboard.</string>
+    <string name="pref_title_key_panel_opacity">Extra keys opacity (%)</string>
+    <string name="key_panel_ime_with_extra_shortcut">Android keyboard. Hold for extra keys only.</string>
+    <string name="pref_key_key_panel_overlay" translatable="false">ui.key_panel_overlay</string>
+    <string name="pref_key_key_panel_opacity" translatable="false">ui.key_panel_opacity</string>
 </resources>

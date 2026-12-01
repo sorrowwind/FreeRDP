@@ -51,4 +51,18 @@
         android:key="@string/pref_key_key_panel_edge"
         android:title="@string/pref_title_key_panel_edge"
         app:useSimpleSummaryProvider="true" />
+    <CheckBoxPreference
+        android:defaultValue="false"
+        android:key="@string/pref_key_key_panel_overlay"
+        android:title="@string/pref_title_key_panel_overlay"
+        android:summary="@string/pref_summary_key_panel_overlay" />
+    <SeekBarPreference
+        android:defaultValue="80"
+        android:dependency="@string/pref_key_key_panel_overlay"
+        android:key="@string/pref_key_key_panel_opacity"
+        android:max="100"
+        android:title="@string/pref_title_key_panel_opacity"
+        app:min="40"
+        app:seekBarIncrement="5"
+        app:showSeekBarValue="true" />
 </PreferenceScreen>

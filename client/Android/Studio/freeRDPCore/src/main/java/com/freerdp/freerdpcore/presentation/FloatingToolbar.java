@@ -299,6 +299,22 @@ public class FloatingToolbar
 		snap();
 	}
 
+    void bindExtraKeysShortcut(Activity activity, java.util.function.BooleanSupplier action)
+    {
+        View v = activity.findViewById(R.id.floating_toolbar_sys_keyboard);
+        v.setOnLongClickListener(ignored -> action.getAsBoolean());
+        v.setLongClickable(false);
+    }
+
+    void setExtraKeysShortcutEnabled(Activity activity, boolean enabled)
+    {
+        View v = activity.findViewById(R.id.floating_toolbar_sys_keyboard);
+        v.setLongClickable(enabled);
+        v.setContentDescription(activity.getString(enabled
+            ? R.string.key_panel_ime_with_extra_shortcut : R.string.menu_sys_keyboard));
+        setTooltip(v);
+    }
+
 	private void bindButton(Activity activity, int id, Runnable action)
 	{
 		View v = activity.findViewById(id);

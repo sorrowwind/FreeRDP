@@ -134,6 +134,7 @@ public class SessionActivity extends AppCompatActivity
 	private int screen_height;
 	private boolean imeViewportActive;
 	private boolean keyPanelReservesViewport;
+    private boolean keyPanelOverlaysViewport;
     private KeyboardPanelDock.Edge keyPanelEdge = KeyboardPanelDock.Edge.BOTTOM;
 	private boolean displayConnected = false;
 	private int lastMonitorWidth;
@@ -379,6 +380,11 @@ public class SessionActivity extends AppCompatActivity
 		});
 
 		ExtendedKeyboardView keyboard = findViewById(R.id.extended_keyboard);
+        floatingToolbar.bindExtraKeysShortcut(this, () -> {
+            if (!keyPanelOverlaysViewport || inputManager == null) return false;
+            inputManager.toggleExtraKeysOnly();
+            return true;
+        });
 
 		scrollView = findViewById(R.id.sessionScrollView);
         scrollView.setTouchPanningEnabled(false);
@@ -446,6 +452,12 @@ public class SessionActivity extends AppCompatActivity
 		Log.v(TAG, "Session.onResume");
 		activeSession = this;
         keyPanelEdge = ApplicationSettingsActivity.getKeyPanelEdge(this);
+        keyPanelOverlaysViewport = ApplicationSettingsActivity.getKeyPanelOverlay(this);
+        if (inputManager != null)
+            inputManager.setKeyPanelOverlay(keyPanelOverlaysViewport,
+                ApplicationSettingsActivity.getKeyPanelOverlayOpacity(this));
+        if (floatingToolbar != null)
+            floatingToolbar.setExtraKeysShortcutEnabled(this, keyPanelOverlaysViewport);
         View rootView = findViewById(R.id.session_root_view);
         if (rootView != null) ViewCompat.requestApplyInsets(rootView);
         if (displayConnected && session != null)
@@ -582,13 +594,13 @@ public class SessionActivity extends AppCompatActivity
         int bottom = imeBottom > 0 ? 0 : Math.max(safeBottom, navInsets.bottom);
         boolean visible = extKeyboard != null && extKeyboard.getVisibility() == View.VISIBLE;
         keyPanelReservesViewport = KeyboardPanelDock.reserves(keyPanelEdge, visible,
-            visible && extKeyboard.isExpanded(), imeBottom);
+            visible && extKeyboard.isExpanded(), imeBottom, keyPanelOverlaysViewport);
         if (extKeyboard != null) {
             extKeyboard.setSideDocked(keyPanelEdge.side());
             int sideWidth = KeyboardPanelDock.railWidth(rootView.getWidth() - left - right,
                                                          getResources().getDisplayMetrics().density);
             KeyboardPanelDock.positionPanel(extKeyboard, keyPanelEdge, sideWidth, left, safeTop,
-                                             right, bottom);
+                                             right, bottom, keyPanelOverlaysViewport);
             extKeyboard.setInsets(keyPanelEdge.side() ? 0 : left, keyPanelEdge.side() ? 0 : right,
                 keyPanelEdge == KeyboardPanelDock.Edge.BOTTOM ? bottom : 0);
         }

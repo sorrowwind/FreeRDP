@@ -107,10 +107,32 @@ public class SessionInputManager
 		this.screenHeight = height;
 	}
 
+    private boolean keyPanelOverlay;
+
+    void setKeyPanelOverlay(boolean overlay, float opacity)
+    {
+        keyPanelOverlay = overlay;
+        keyboard.setOverlayAppearance(overlay, opacity);
+    }
+
+    // Independent of Gboard, its focus and the RDP viewport.
+    void toggleExtraKeysOnly()
+    {
+        if (!keyPanelOverlay) return;
+        if (keyboard.getVisibility() == View.VISIBLE) {
+            keyboard.setExpanded(false, false);
+            keyboard.setPanelVisible(false);
+            keyboardMapper.clearlAllModifiers();
+        } else {
+            keyboard.setPanelVisible(true);
+        }
+    }
+
 	// Shows or hides the key bar together with the system IME.
 	public void toggleKeyboard()
 	{
-		if (keyboard.getVisibility() == View.VISIBLE)
+		if (keyPanelOverlay ? softInputRequested || softInputVisible :
+                              keyboard.getVisibility() == View.VISIBLE)
 		{
 			sessionView.finishImeContext();
 			hideKeyboards();
@@ -158,7 +180,8 @@ public class SessionInputManager
 	// True if the system soft keyboard (IME) is up or on its way up.
 	public boolean isSoftInputActive()
 	{
-		return keyboard.getVisibility() == View.VISIBLE && (softInputRequested || softInputVisible);
+		return (keyPanelOverlay || keyboard.getVisibility() == View.VISIBLE) &&
+               (softInputRequested || softInputVisible);
 	}
 
 	// Fed from the window insets listener. The IME only counts as gone once it has been seen on
@@ -635,8 +658,8 @@ public class SessionInputManager
 
 	@Override public void onExpandedChanged(boolean expanded)
 	{
-		// the expanded panel replaces the system IME; collapsing brings it back
-		setSoftInputState(!expanded);
+		// Overlay expansion only changes the panel, never toggles Gboard.
+        if (!keyPanelOverlay) setSoftInputState(!expanded);
 	}
 
 	// ****************************************************************************
